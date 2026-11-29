@@ -4,7 +4,7 @@ set -e # Exit immediately if a command fails
 cd ~/git/weather
 
 # Run Python script
-python3 wunderground.py
+/home/richd/git/weather/richard/bin/python wunderground.py
 
 # Force-stage wunderground.html (bypasses potential gitignore rules)
 git add -f wunderground.html
