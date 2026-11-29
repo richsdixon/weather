@@ -33,8 +33,6 @@ TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf
 
 # Open-Meteo's ECMWF IFS native 9 km European ensemble model.
 ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
-# Marine forecasts are a separate model/API, not members of the atmospheric ensemble.
-MARINE_MODEL = "ecmwf_wam"
 
 
 @dataclass(frozen=True)
@@ -45,7 +43,6 @@ class Thresholds:
     ground_frost_temp_c: float = 0.0
     snowfall_cm: float = 0.1
     heavy_rain_mm_per_hour: float = 4.0
-    high_wave_m: float = 2.0
 
 
 LIMITS = Thresholds()
@@ -53,7 +50,6 @@ ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 TIMEOUT_SECONDS = 30
 ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs_europe_ensemble/latest.json"
-MARINE_META_URL = "https://marine-api.open-meteo.com/data/ecmwf_wam/static/meta.json"
 
 
 def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -112,7 +108,10 @@ def fetch_ensemble_variable(
     return times, series, data.get("latitude"), data.get("longitude")
 
 
-def fetch_wave_data() -> tuple[list[str], list[float | None], float | None, float | None]:
+def fetch_marine_data() -> tuple[
+    list[str], list[float | None], list[float | None], float | None, float | None
+]:
+    """Fetch waves and sea level together from the Marine API best-match forecast."""
     data = get_json(
         MARINE_URL,
         {
@@ -120,12 +119,19 @@ def fetch_wave_data() -> tuple[list[str], list[float | None], float | None, floa
             "longitude": LONGITUDE,
             "timezone": TIMEZONE,
             "forecast_days": FORECAST_DAYS,
-            "models": MARINE_MODEL,
-            "hourly": "wave_height",
+            # ECMWF WAM does not provide sea_level_height_msl. Best match returns
+            # both series in one forecast response, so the derived line is coherent.
+            "hourly": "wave_height,sea_level_height_msl",
         },
     )
     hourly = data.get("hourly", {})
-    return hourly.get("time", []), hourly.get("wave_height", []), data.get("latitude"), data.get("longitude")
+    return (
+        hourly.get("time", []),
+        hourly.get("wave_height", []),
+        hourly.get("sea_level_height_msl", []),
+        data.get("latitude"),
+        data.get("longitude"),
+    )
 
 
 def parse_times(times: list[str]) -> list[datetime]:
@@ -150,12 +156,6 @@ def fetch_initialization_times() -> tuple[dict[str, datetime], list[str]]:
             ENSEMBLE_RUN_URL,
             "reference_time",
             False,
-        ),
-        (
-            "ECMWF WAM marine",
-            MARINE_META_URL,
-            "last_run_initialisation_time",
-            True,
         ),
     ]
     for model_name, url, key, is_unix_time in sources:
@@ -186,7 +186,6 @@ def main() -> None:
         "Ground Frost": "#00CC96",
         "Snowfall": "#AB63FA",
         "Heavy rain": "#FFA15A",
-        "High waves >2m": "#19D3F3",
     }
     has_data = False
 
@@ -212,16 +211,20 @@ def main() -> None:
         except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
             notes.append(f"{label}: unavailable ({exc})")
 
-    wave_label = "High waves >2m"
-    event_data[wave_label] = {}
+    marine_times: list[str] = []
+    crest_values: list[float | None] = []
     try:
-        wave_times, wave_heights, grid_latitude, grid_longitude = fetch_wave_data()
-        grid_locations["ECMWF WAM marine"] = (grid_latitude, grid_longitude)
-        wave_values = [100.0 if value is not None and value > LIMITS.high_wave_m else 0.0 for value in wave_heights]
-        event_data[wave_label].update(zip(parse_times(wave_times[: len(wave_values)]), wave_values))
-        has_data = True
+        (marine_times, wave_heights, sea_levels, grid_latitude, grid_longitude) = fetch_marine_data()
+        grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
+        marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
+        crest_values = [
+            sea_level + 0.5 * wave_height if sea_level is not None and wave_height is not None else None
+            for sea_level, wave_height in zip(sea_levels[:marine_length], wave_heights[:marine_length])
+        ]
+        marine_times = marine_times[:marine_length]
+        has_data = has_data or any(value is not None for value in crest_values)
     except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
-        notes.append(f"High waves: unavailable ({exc})")
+        notes.append(f"Marine crest line: unavailable ({exc})")
 
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
@@ -249,17 +252,19 @@ def main() -> None:
 
     # Derive bar widths from every forecast timestep, including zero-probability times.
     # Otherwise an isolated nonzero event would stretch to the next event and look smeared.
-    forecast_timeline = sorted({time for values in event_data.values() for time in values})
+    bar_timeline = sorted({time for values in event_data.values() for time in values})
+    marine_timeline = parse_times(marine_times)
+    forecast_timeline = sorted(set(bar_timeline) | set(marine_timeline))
     widths_ms: dict[datetime, int] = {}
-    for index, timestamp in enumerate(forecast_timeline):
+    for index, timestamp in enumerate(bar_timeline):
         gaps = []
         if index:
-            gaps.append((timestamp - forecast_timeline[index - 1]).total_seconds() * 1000)
-        if index + 1 < len(forecast_timeline):
-            gaps.append((forecast_timeline[index + 1] - timestamp).total_seconds() * 1000)
+            gaps.append((timestamp - bar_timeline[index - 1]).total_seconds() * 1000)
+        if index + 1 < len(bar_timeline):
+            gaps.append((bar_timeline[index + 1] - timestamp).total_seconds() * 1000)
         widths_ms[timestamp] = int(min(gaps) * 0.8) if gaps else 45 * 60 * 1000
 
-    for timestamp in forecast_timeline:
+    for timestamp in bar_timeline:
         bars = [
             (values[timestamp], label)
             for label, values in event_data.items()
@@ -281,6 +286,24 @@ def main() -> None:
                     ),
                 )
             )
+    if marine_timeline:
+        fig.add_trace(
+            go.Scatter(
+                x=marine_timeline,
+                y=crest_values,
+                mode="lines",
+                name="Sea crest elevation",
+                legendgroup="Sea crest elevation",
+                yaxis="y2",
+                line={"color": "#19D3F3", "width": 2.5},
+                connectgaps=False,
+                hovertemplate=(
+                    "%{x|%a %-d %b %H%M}<br>Expected crest: %{y:.2f} m MSL"
+                    "<extra>Sea level + ½ significant wave height</extra>"
+                ),
+            )
+        )
+
     fig.update_layout(
         title={"text": "Deal Photographic Weather", "x": 0.5, "xanchor": "center"},
         xaxis={
@@ -295,6 +318,13 @@ def main() -> None:
             "automargin": True,
         },
         yaxis={"title": "% Chance", "range": [0, 100], "ticksuffix": "%"},
+        yaxis2={
+            "title": "Expected crest elevation (m MSL)",
+            "overlaying": "y",
+            "side": "right",
+            "showgrid": False,
+            "zeroline": True,
+        },
         barmode="overlay",
         bargap=0,
         hovermode="closest",
@@ -308,8 +338,10 @@ def main() -> None:
     disclaimer = (
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
         "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
-        "Wave height comes from ECMWF WAM in the separate Marine API and is shown as 0% or 100% for that "
-        "single forecast, not as ensemble probability. Ground frost uses 2 m air temperature as a proxy. "
+        "The cyan marine line is the deterministic Marine API best-match estimate: "
+        "sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
+        "it is not an ensemble probability. Sea level already includes tides and pressure effects. "
+        "Ground frost uses 2 m air temperature as a proxy. "
         "When bars overlap, higher values are drawn behind lower values."
     )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
@@ -319,15 +351,21 @@ def main() -> None:
         f"{model}: {value.strftime('%a %d %b %Y %H:%M')}"
         for model, value in initialization_times.items()
     ) + "."
-    for model_name in ("ECMWF IFS ensemble", "ECMWF WAM marine"):
+    for model_name in ("ECMWF IFS ensemble",):
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
+    initialization_blurb += " Marine API best-match initialization time: not reported by the API."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
     legend_items = "".join(
         f'<button class="legend-item" type="button" data-group="{escape(label, quote=True)}" '
         f'aria-pressed="true"><span class="legend-swatch" style="background:{color}"></span>'
         f'<span>{escape(label)}</span></button>'
         for label, color in colors.items()
+    )
+    legend_items += (
+        '<button class="legend-item" type="button" data-group="Sea crest elevation" '
+        'aria-pressed="true"><span class="legend-line-swatch"></span>'
+        '<span>Sea crest elevation</span></button>'
     )
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
@@ -343,6 +381,7 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .legend-item{{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
+.legend-line-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:0;border-top:2.5px solid #19D3F3}}
 @media(max-width:420px){{.chart-legend{{column-gap:6px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
