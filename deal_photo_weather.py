@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 import plotly.graph_objects as go
@@ -485,6 +486,7 @@ def main(location: Location) -> None:
         f"{weekday_short[timestamp.weekday()]} {timestamp.day:02d}/{timestamp.hour:02d}"
         for timestamp in x_tick_times
     ]
+    generated_at = datetime.now(ZoneInfo(location.timezone))
 
     fig.update_layout(
         title={"text": location.title, "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
@@ -517,6 +519,23 @@ def main(location: Location) -> None:
         margin={"b": 145, "l": 55, "r": 20, "t": 48},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
         title_font={"family": "Figtree Black", "size": 18},
+        annotations=[
+            {
+                "text": f"Generated {generated_at:%a %d %b %H:%M}",
+                "xref": "paper",
+                "yref": "paper",
+                "x": 0.995,
+                "y": 0.01,
+                "xanchor": "right",
+                "yanchor": "bottom",
+                "xshift": -2,
+                "yshift": 5,
+                "showarrow": False,
+                "font": {"family": "Figtree", "size": 9, "color": "#59636b"},
+                "bgcolor": "rgba(255,255,255,0.78)",
+                "borderpad": 2,
+            }
+        ],
         template="plotly_white",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
