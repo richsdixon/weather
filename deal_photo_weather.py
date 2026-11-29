@@ -341,21 +341,23 @@ def main() -> None:
             "automargin": True,
         },
         yaxis={
-            "title": "% Chance",
+            "title": "Weather % Chance",
             "range": [0, 100],
             "ticksuffix": "%",
             "tick0": 0,
             "dtick": 20,
             "showgrid": True,
+            "layer": "above traces",
+            "zeroline": True,
         },
         yaxis2={
-            "title": "Expected crest elevation (m MSL)",
+            "title": "Sea Height + Waves (m)",
             "overlaying": "y",
             "side": "right",
             "tick0": 0,
             "dtick": 1,
             "showgrid": False,
-            "zeroline": True,
+            "zeroline": False,
         },
         barmode="overlay",
         bargap=0,
@@ -365,6 +367,8 @@ def main() -> None:
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
         title_font={"family": "Figtree Black", "size": 22},
         template="plotly_white",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
     )
 
     disclaimer = (
@@ -409,7 +413,7 @@ def main() -> None:
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
 #run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
-.chart-legend{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 12px;width:100%;padding:0 8px;box-sizing:border-box;margin:-16px 0 14px}}
+.chart-legend{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 12px;width:100%;padding:0 8px;box-sizing:border-box;margin:0 0 14px}}
 .legend-item{{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
