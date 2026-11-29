@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -327,16 +327,29 @@ def main() -> None:
             )
         )
 
+    tick_start = forecast_timeline[0].replace(minute=0, second=0, microsecond=0)
+    tick_start += timedelta(hours=(-tick_start.hour) % 6)
+    x_tick_times = []
+    while tick_start <= forecast_timeline[-1]:
+        x_tick_times.append(tick_start)
+        tick_start += timedelta(hours=6)
+    weekday_short = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
+    x_tick_labels = [
+        f"{weekday_short[timestamp.weekday()]} {timestamp.day:02d}/{timestamp.hour:02d}"
+        for timestamp in x_tick_times
+    ]
+
     fig.update_layout(
-        title={"text": "Deal Photographic Weather", "x": 0.5, "xanchor": "center"},
+        title={"text": "Deal Photographic Weather", "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
         xaxis={
             # The first traces are legend-only proxies with null x-values, so do not
             # rely on Plotly's automatic axis-type detection here.
             "type": "date",
             "title": "Local date and time",
-            "tickformat": "%a %-d %b %H",
+            "tickmode": "array",
+            "tickvals": x_tick_times,
+            "ticktext": x_tick_labels,
             "tickangle": -90,
-            "dtick": 6 * 60 * 60 * 1000,
             "range": [forecast_timeline[0], forecast_timeline[-1]],
             "automargin": True,
         },
@@ -363,9 +376,9 @@ def main() -> None:
         bargap=0,
         hovermode="closest",
         showlegend=False,
-        margin={"b": 180, "l": 55, "r": 20, "t": 70},
+        margin={"b": 180, "l": 55, "r": 20, "t": 48},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
-        title_font={"family": "Figtree Black", "size": 22},
+        title_font={"family": "Figtree Black", "size": 18},
         template="plotly_white",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
