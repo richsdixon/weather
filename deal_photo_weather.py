@@ -279,7 +279,7 @@ def main() -> None:
                 )
             )
     fig.update_layout(
-        title="Deal Photographic Weather",
+        title={"text": "Deal Photographic Weather", "x": 0.5, "xanchor": "center"},
         xaxis={
             # The first traces are legend-only proxies with null x-values, so do not
             # rely on Plotly's automatic axis-type detection here.
@@ -291,22 +291,23 @@ def main() -> None:
             "range": [forecast_timeline[0], forecast_timeline[-1]],
             "automargin": True,
         },
-        yaxis={"title": "Ensemble members meeting threshold (%)", "range": [0, 100], "ticksuffix": "%"},
+        yaxis={"title": "% Chance", "range": [0, 100], "ticksuffix": "%"},
         barmode="overlay",
         bargap=0,
         hovermode="closest",
         legend={
-            "orientation": "v",
-            "x": 1.02,
-            "xanchor": "left",
-            "y": 1.0,
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": -0.75,
             "yanchor": "top",
+            "entrywidth": 0.32,
+            "entrywidthmode": "fraction",
             "font": {"size": 12},
             "tracegroupgap": 0,
             "groupclick": "togglegroup",
         },
-        # Extra right margin keeps the full last legend label visible.
-        margin={"b": 210, "l": 75, "r": 360, "t": 80},
+        margin={"b": 260, "l": 55, "r": 20, "t": 70},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
         title_font={"family": "Figtree Black", "size": 22},
         template="plotly_white",
@@ -338,8 +339,8 @@ def main() -> None:
 <title>Deal photo weather</title><style>
 @font-face{{font-family:'Figtree';src:url(data:font/ttf;base64,{font_data}) format('truetype');font-style:normal;font-weight:600;font-display:swap}}
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
-body{{font-family:'Figtree',sans-serif;font-weight:600;margin:1.5rem;color:#17212b}}#notes{{max-width:1200px;font-size:.9rem;line-height:1.5;color:#43515c}}
-#run-times{{max-width:1200px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
+body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
+#run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
 </style></head>
 <body>{html}<p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p></body></html>"""
     OUTPUT_FILE.write_text(document, encoding="utf-8")
