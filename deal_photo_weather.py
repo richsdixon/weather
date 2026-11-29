@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ TIMEZONE = "Europe/London"
 FORECAST_DAYS = 5
 OUTPUT_FILE = Path("deal_photo_weather.html")
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
+TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf"
 
 # Open-Meteo's ECMWF IFS native 9 km European ensemble model.
 ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
@@ -50,6 +51,8 @@ LIMITS = Thresholds()
 ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 TIMEOUT_SECONDS = 30
+ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs_europe_ensemble/latest.json"
+MARINE_META_URL = "https://marine-api.open-meteo.com/data/ecmwf_wam/static/meta.json"
 
 
 def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -136,6 +139,42 @@ def format_coordinates(latitude: float | None, longitude: float | None) -> str:
     return f"{abs(latitude):.4f}° {lat_direction}, {abs(longitude):.4f}° {lon_direction}"
 
 
+def fetch_initialization_times() -> tuple[dict[str, datetime], list[str]]:
+    """Fetch the initialization time for each model from Open-Meteo run metadata."""
+    times: dict[str, datetime] = {}
+    errors: list[str] = []
+    sources = [
+        (
+            "ECMWF IFS ensemble",
+            ENSEMBLE_RUN_URL,
+            "reference_time",
+            False,
+        ),
+        (
+            "ECMWF WAM marine",
+            MARINE_META_URL,
+            "last_run_initialisation_time",
+            True,
+        ),
+    ]
+    for model_name, url, key, is_unix_time in sources:
+        try:
+            metadata = get_json(url, {})
+            value = metadata[key]
+            if is_unix_time:
+                initialized = datetime.fromtimestamp(float(value), tz=timezone.utc)
+            else:
+                initialized = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                if initialized.tzinfo is None:
+                    initialized = initialized.replace(tzinfo=timezone.utc)
+                else:
+                    initialized = initialized.astimezone(timezone.utc)
+            times[model_name] = initialized
+        except (requests.RequestException, RuntimeError, KeyError, TypeError, ValueError, OSError) as exc:
+            errors.append(f"{model_name} initialization time: unavailable ({exc})")
+    return times, errors
+
+
 def main() -> None:
     event_data: dict[str, dict[datetime, float | None]] = {}
     notes: list[str] = []
@@ -185,6 +224,9 @@ def main() -> None:
 
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
+
+    initialization_times, initialization_errors = fetch_initialization_times()
+    notes.extend(initialization_errors)
 
     # Create one legend item per condition, then one bar trace per timestamp/condition.
     # At each timestamp, draw larger bars first (behind) and smaller bars last (in front).
@@ -237,7 +279,7 @@ def main() -> None:
                 )
             )
     fig.update_layout(
-        title="Deal, Kent — photo weather opportunities",
+        title="Deal Photographic Weather",
         xaxis={
             # The first traces are legend-only proxies with null x-values, so do not
             # rely on Plotly's automatic axis-type detection here.
@@ -266,7 +308,7 @@ def main() -> None:
         # Extra right margin keeps the full last legend label visible.
         margin={"b": 210, "l": 75, "r": 360, "t": 80},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
-        title_font={"family": "Figtree", "size": 22},
+        title_font={"family": "Figtree Black", "size": 22},
         template="plotly_white",
     )
 
@@ -280,16 +322,26 @@ def main() -> None:
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
     ) + "."
+    initialization_blurb = "Forecast initialization times (UTC) — " + "; ".join(
+        f"{model}: {value.strftime('%a %d %b %Y %H:%M')}"
+        for model, value in initialization_times.items()
+    ) + "."
+    for model_name in ("ECMWF IFS ensemble", "ECMWF WAM marine"):
+        if model_name not in initialization_times:
+            initialization_blurb += f" {model_name}: unavailable."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
+    title_font_data = base64.b64encode(TITLE_FONT_FILE.read_bytes()).decode("ascii")
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Deal photo weather</title><style>
 @font-face{{font-family:'Figtree';src:url(data:font/ttf;base64,{font_data}) format('truetype');font-style:normal;font-weight:600;font-display:swap}}
+@font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:1.5rem;color:#17212b}}#notes{{max-width:1200px;font-size:.9rem;line-height:1.5;color:#43515c}}
+#run-times{{max-width:1200px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
 </style></head>
-<body>{html}<p id="notes">{footnotes}</p></body></html>"""
+<body>{html}<p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p></body></html>"""
     OUTPUT_FILE.write_text(document, encoding="utf-8")
     print(f"Wrote {OUTPUT_FILE.resolve()}")
 
