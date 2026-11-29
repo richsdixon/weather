@@ -10,6 +10,7 @@ and can be opened locally in a browser.
 
 from __future__ import annotations
 
+import argparse
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -22,12 +23,36 @@ import plotly.graph_objects as go
 from plotly.offline import plot
 
 
-# Deal seafront / town centre, Kent. Change these if you want another spot.
-LATITUDE = 51.223
-LONGITUDE = 1.404
-TIMEZONE = "Europe/London"
+@dataclass(frozen=True)
+class Location:
+    key: str
+    name: str
+    title: str
+    latitude: float
+    longitude: float
+    timezone: str
+    output_file: Path
+    include_marine: bool = False
+
+
+LOCATIONS = {
+    "deal": Location(
+        key="deal", name="Deal, Kent", title="Deal Photographic Weather",
+        latitude=51.223, longitude=1.404, timezone="Europe/London",
+        output_file=Path("deal_photo_weather.html"), include_marine=True,
+    ),
+    "london": Location(
+        key="london", name="Central London", title="Central London Photographic Weather",
+        latitude=51.50853, longitude=-0.12574, timezone="Europe/London",
+        output_file=Path("central_london_photo_weather.html"),
+    ),
+    "knutsford": Location(
+        key="knutsford", name="Knutsford, Cheshire", title="Knutsford Photographic Weather",
+        latitude=53.30289, longitude=-2.37482, timezone="Europe/London",
+        output_file=Path("knutsford_photo_weather.html"),
+    ),
+}
 FORECAST_DAYS = 5
-OUTPUT_FILE = Path("deal_photo_weather.html")
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
 TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf"
 
@@ -87,12 +112,12 @@ def member_probability(series: list[list[float | None]], test) -> list[float | N
 
 
 def fetch_ensemble_variable(
-    variable: str, wind_unit: str = "mph"
+    variable: str, location: Location, wind_unit: str = "mph"
 ) -> tuple[list[str], list[list[float | None]], float | None, float | None]:
     params = {
-        "latitude": LATITUDE,
-        "longitude": LONGITUDE,
-        "timezone": TIMEZONE,
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "timezone": location.timezone,
         "forecast_days": FORECAST_DAYS,
         "models": ENSEMBLE_MODEL,
         "hourly": variable,
@@ -108,16 +133,16 @@ def fetch_ensemble_variable(
     return times, series, data.get("latitude"), data.get("longitude")
 
 
-def fetch_marine_data() -> tuple[
+def fetch_marine_data(location: Location) -> tuple[
     list[str], list[float | None], list[float | None], float | None, float | None
 ]:
     """Fetch waves and sea level together from the Marine API best-match forecast."""
     data = get_json(
         MARINE_URL,
         {
-            "latitude": LATITUDE,
-            "longitude": LONGITUDE,
-            "timezone": TIMEZONE,
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "timezone": location.timezone,
             "forecast_days": FORECAST_DAYS,
             # ECMWF WAM does not provide sea_level_height_msl. Best match returns
             # both series in one forecast response, so the derived line is coherent.
@@ -176,7 +201,7 @@ def fetch_initialization_times() -> tuple[dict[str, datetime], list[str]]:
     return times, errors
 
 
-def main() -> None:
+def main(location: Location) -> None:
     event_data: dict[str, dict[datetime, float | None]] = {}
     notes: list[str] = []
     grid_locations: dict[str, tuple[float | None, float | None]] = {}
@@ -203,7 +228,7 @@ def main() -> None:
     for variable, label, test in definitions:
         event_data[label] = {}
         try:
-            times, members, grid_latitude, grid_longitude = fetch_ensemble_variable(variable)
+            times, members, grid_latitude, grid_longitude = fetch_ensemble_variable(variable, location)
             grid_locations["ECMWF ensemble"] = (grid_latitude, grid_longitude)
             values = member_probability(members, test)
             event_data[label].update(zip(parse_times(times[: len(values)]), values))
@@ -214,19 +239,20 @@ def main() -> None:
     marine_times: list[str] = []
     sea_level_values: list[float | None] = []
     crest_values: list[float | None] = []
-    try:
-        (marine_times, wave_heights, sea_levels, grid_latitude, grid_longitude) = fetch_marine_data()
-        grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
-        marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
-        marine_times = marine_times[:marine_length]
-        sea_level_values = sea_levels[:marine_length]
-        crest_values = [
-            sea_level + 0.5 * wave_height if sea_level is not None and wave_height is not None else None
-            for sea_level, wave_height in zip(sea_level_values, wave_heights[:marine_length])
-        ]
-        has_data = has_data or any(value is not None for value in crest_values)
-    except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
-        notes.append(f"Marine crest line: unavailable ({exc})")
+    if location.include_marine:
+        try:
+            (marine_times, wave_heights, sea_levels, grid_latitude, grid_longitude) = fetch_marine_data(location)
+            grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
+            marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
+            marine_times = marine_times[:marine_length]
+            sea_level_values = sea_levels[:marine_length]
+            crest_values = [
+                sea_level + 0.5 * wave_height if sea_level is not None and wave_height is not None else None
+                for sea_level, wave_height in zip(sea_level_values, wave_heights[:marine_length])
+            ]
+            has_data = has_data or any(value is not None for value in crest_values)
+        except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+            notes.append(f"Marine crest line: unavailable ({exc})")
 
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
@@ -340,7 +366,7 @@ def main() -> None:
     ]
 
     fig.update_layout(
-        title={"text": "Deal Photographic Weather", "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
+        title={"text": location.title, "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
         xaxis={
             # The first traces are legend-only proxies with null x-values, so do not
             # rely on Plotly's automatic axis-type detection here.
@@ -363,15 +389,6 @@ def main() -> None:
             "layer": "above traces",
             "zeroline": True,
         },
-        yaxis2={
-            "title": "Sea Height + Waves (m)",
-            "overlaying": "y",
-            "side": "right",
-            "tick0": 0,
-            "dtick": 1,
-            "showgrid": False,
-            "zeroline": False,
-        },
         barmode="overlay",
         bargap=0,
         hovermode="closest",
@@ -383,16 +400,31 @@ def main() -> None:
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
     )
+    if location.include_marine:
+        fig.update_layout(
+            yaxis2={
+                "title": "Sea Height + Waves (m)",
+                "overlaying": "y",
+                "side": "right",
+                "tick0": 0,
+                "dtick": 1,
+                "showgrid": False,
+                "zeroline": False,
+            }
+        )
 
     disclaimer = (
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
         "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
-        "The marine series uses a mid-grey sea_level_height_msl baseline and a light-grey filled band "
-        "up to sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
-        "it is not an ensemble probability. Sea level already includes tides and pressure effects. "
         "Ground frost uses 2 m air temperature as a proxy. "
         "When bars overlap, higher values are drawn behind lower values."
     )
+    if location.include_marine:
+        disclaimer += (
+            " The marine series uses a mid-grey sea_level_height_msl baseline and a light-grey filled band "
+            "up to sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
+            "it is not an ensemble probability. Sea level already includes tides and pressure effects."
+        )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
     ) + "."
@@ -403,7 +435,8 @@ def main() -> None:
     for model_name in ("ECMWF IFS ensemble",):
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
-    initialization_blurb += " Marine API best-match initialization time: not reported by the API."
+    if location.include_marine:
+        initialization_blurb += " Marine API best-match initialization time: not reported by the API."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
     legend_items = "".join(
         f'<button class="legend-item" type="button" data-group="{escape(label, quote=True)}" '
@@ -411,17 +444,18 @@ def main() -> None:
         f'<span>{escape(label)}</span></button>'
         for label, color in colors.items()
     )
-    legend_items += (
-        '<button class="legend-item" type="button" data-group="Sea level + ½ wave height" '
-        'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-        '<span>Sea level + ½ wave height</span></button>'
-    )
+    if location.include_marine:
+        legend_items += (
+            '<button class="legend-item" type="button" data-group="Sea level + ½ wave height" '
+            'aria-pressed="true"><span class="legend-marine-swatch"></span>'
+            '<span>Sea level + ½ wave height</span></button>'
+        )
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
     title_font_data = base64.b64encode(TITLE_FONT_FILE.read_bytes()).decode("ascii")
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deal photo weather</title><style>
+<title>{escape(location.title)}</title><style>
 @font-face{{font-family:'Figtree';src:url(data:font/ttf;base64,{font_data}) format('truetype');font-style:normal;font-weight:600;font-display:swap}}
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
@@ -457,9 +491,12 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
   attach();
 }})();
 </script></body></html>"""
-    OUTPUT_FILE.write_text(document, encoding="utf-8")
-    print(f"Wrote {OUTPUT_FILE.resolve()}")
+    location.output_file.write_text(document, encoding="utf-8")
+    print(f"Wrote {location.output_file.resolve()}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Generate a photographic weather forecast chart.")
+    parser.add_argument("--location", choices=LOCATIONS, default="deal")
+    args = parser.parse_args()
+    main(LOCATIONS[args.location])
