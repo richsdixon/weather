@@ -181,11 +181,11 @@ def main() -> None:
     notes: list[str] = []
     grid_locations: dict[str, tuple[float | None, float | None]] = {}
     colors = {
-        "Wind > 40 mph": "#636EFA",
-        "Fog (Vis < 1km)": "#EF553B",
-        "Ground Frost": "#00CC96",
-        "Snowfall": "#AB63FA",
-        "Heavy rain": "#FFA15A",
+        "Wind > 40 mph": "#E53935",
+        "Fog (Vis < 1km)": "#424242",
+        "Ground Frost": "#1E88E5",
+        "Snowfall": "#00BCD4",
+        "Heavy rain": "#43A047",
     }
     has_data = False
 
@@ -212,16 +212,18 @@ def main() -> None:
             notes.append(f"{label}: unavailable ({exc})")
 
     marine_times: list[str] = []
+    sea_level_values: list[float | None] = []
     crest_values: list[float | None] = []
     try:
         (marine_times, wave_heights, sea_levels, grid_latitude, grid_longitude) = fetch_marine_data()
         grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
         marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
+        marine_times = marine_times[:marine_length]
+        sea_level_values = sea_levels[:marine_length]
         crest_values = [
             sea_level + 0.5 * wave_height if sea_level is not None and wave_height is not None else None
-            for sea_level, wave_height in zip(sea_levels[:marine_length], wave_heights[:marine_length])
+            for sea_level, wave_height in zip(sea_level_values, wave_heights[:marine_length])
         ]
-        marine_times = marine_times[:marine_length]
         has_data = has_data or any(value is not None for value in crest_values)
     except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
         notes.append(f"Marine crest line: unavailable ({exc})")
@@ -287,15 +289,36 @@ def main() -> None:
                 )
             )
     if marine_timeline:
+        marine_group = "Sea level + ½ wave height"
+        # The first line is the MSL baseline; the next trace fills the half-wave
+        # crest elevation band between that baseline and the calculated crest.
+        fig.add_trace(
+            go.Scatter(
+                x=marine_timeline,
+                y=sea_level_values,
+                mode="lines",
+                name="Sea level height (MSL)",
+                legendgroup=marine_group,
+                yaxis="y2",
+                line={"color": "#777777", "width": 2},
+                connectgaps=False,
+                hovertemplate=(
+                    "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m MSL"
+                    "<extra>sea_level_height_msl</extra>"
+                ),
+            )
+        )
         fig.add_trace(
             go.Scatter(
                 x=marine_timeline,
                 y=crest_values,
                 mode="lines",
-                name="Sea crest elevation",
-                legendgroup="Sea crest elevation",
+                name="Sea level + half significant wave height",
+                legendgroup=marine_group,
                 yaxis="y2",
-                line={"color": "#19D3F3", "width": 2.5},
+                line={"color": "rgba(150,150,150,0.4)", "width": 1},
+                fill="tonexty",
+                fillcolor="rgba(150,150,150,0.28)",
                 connectgaps=False,
                 hovertemplate=(
                     "%{x|%a %-d %b %H%M}<br>Expected crest: %{y:.2f} m MSL"
@@ -338,8 +361,8 @@ def main() -> None:
     disclaimer = (
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
         "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
-        "The cyan marine line is the deterministic Marine API best-match estimate: "
-        "sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
+        "The marine series uses a mid-grey sea_level_height_msl baseline and a light-grey filled band "
+        "up to sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
         "it is not an ensemble probability. Sea level already includes tides and pressure effects. "
         "Ground frost uses 2 m air temperature as a proxy. "
         "When bars overlap, higher values are drawn behind lower values."
@@ -363,9 +386,9 @@ def main() -> None:
         for label, color in colors.items()
     )
     legend_items += (
-        '<button class="legend-item" type="button" data-group="Sea crest elevation" '
-        'aria-pressed="true"><span class="legend-line-swatch"></span>'
-        '<span>Sea crest elevation</span></button>'
+        '<button class="legend-item" type="button" data-group="Sea level + ½ wave height" '
+        'aria-pressed="true"><span class="legend-marine-swatch"></span>'
+        '<span>Sea level + ½ wave height</span></button>'
     )
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
@@ -381,7 +404,8 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .legend-item{{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
-.legend-line-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:0;border-top:2.5px solid #19D3F3}}
+.legend-marine-swatch{{position:relative;display:inline-block;flex:0 0 12px;width:12px;height:10px;background:rgba(150,150,150,.28)}}
+.legend-marine-swatch::after{{content:"";position:absolute;left:0;right:0;top:4px;border-top:2px solid #777}}
 @media(max-width:420px){{.chart-legend{{column-gap:6px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
