@@ -56,8 +56,11 @@ FORECAST_DAYS = 5
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
 TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf"
 
-# Open-Meteo's ECMWF IFS native 9 km European ensemble model.
+# Main event conditions use ECMWF IFS native 9 km Europe; that run does not
+# populate cloud-layer members, so Golden Hour uses the global IFS ensemble.
 ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
+GOLDEN_HOUR_MODEL = "ecmwf_ifs025"
+GOLDEN_HOUR_CLOUDS = ("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")
 
 
 @dataclass(frozen=True)
@@ -68,13 +71,19 @@ class Thresholds:
     ground_frost_temp_c: float = 0.0
     snowfall_cm: float = 0.1
     heavy_rain_mm_per_hour: float = 4.0
+    golden_low_cloud_max_pct: float = 15.0
+    golden_mid_high_cloud_min_pct: float = 25.0
+    golden_mid_high_cloud_max_pct: float = 65.0
+    golden_hour_window_hours: float = 1.0
 
 
 LIMITS = Thresholds()
 ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 TIMEOUT_SECONDS = 30
 ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs_europe_ensemble/latest.json"
+GOLDEN_HOUR_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs025/latest.json"
 
 
 def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +142,99 @@ def fetch_ensemble_variable(
     return times, series, data.get("latitude"), data.get("longitude")
 
 
+def fetch_golden_hour_clouds(
+    location: Location,
+) -> tuple[list[str], dict[str, list[list[float | None]]], float | None, float | None]:
+    """Fetch member cloud layers from global ECMWF IFS (the regional run is null)."""
+    data = get_json(
+        ENSEMBLE_URL,
+        {
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "timezone": location.timezone,
+            "forecast_days": FORECAST_DAYS,
+            "models": GOLDEN_HOUR_MODEL,
+            "hourly": ",".join(GOLDEN_HOUR_CLOUDS),
+        },
+    )
+    hourly = data.get("hourly", {})
+    members = {variable: member_series(hourly, variable) for variable in GOLDEN_HOUR_CLOUDS}
+    if any(not series for series in members.values()):
+        raise RuntimeError("ECMWF IFS global cloud-layer members were not returned")
+    return hourly.get("time", []), members, data.get("latitude"), data.get("longitude")
+
+
+def fetch_sunrise_sunset(
+    location: Location,
+) -> tuple[list[datetime], float | None, float | None]:
+    """Fetch local sunrise and sunset times for the forecast period."""
+    data = get_json(
+        FORECAST_URL,
+        {
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "timezone": location.timezone,
+            "forecast_days": FORECAST_DAYS,
+            "daily": "sunrise,sunset",
+        },
+    )
+    daily = data.get("daily", {})
+    sunrise = daily.get("sunrise", [])
+    sunset = daily.get("sunset", [])
+    events = [
+        datetime.fromisoformat(value)
+        for pair in zip(sunrise, sunset)
+        for value in pair
+        if value is not None
+    ]
+    if not events:
+        raise RuntimeError("Open-Meteo returned no sunrise or sunset times")
+    return events, data.get("latitude"), data.get("longitude")
+
+
+def golden_hour_probabilities(
+    times: list[str],
+    cloud_members: dict[str, list[list[float | None]]],
+    solar_events: list[datetime],
+) -> dict[datetime, float | None]:
+    """Calculate joint cloud-condition probability in two-hour sunrise/sunset windows."""
+    parsed_times = parse_times(times)
+    low_members = cloud_members["cloud_cover_low"]
+    mid_members = cloud_members["cloud_cover_mid"]
+    high_members = cloud_members["cloud_cover_high"]
+    member_count = min(len(low_members), len(mid_members), len(high_members))
+    probabilities: dict[datetime, float | None] = {}
+    for time_index, timestamp in enumerate(parsed_times):
+        in_window = any(
+            event - timedelta(hours=LIMITS.golden_hour_window_hours)
+            <= timestamp
+            < event + timedelta(hours=LIMITS.golden_hour_window_hours)
+            for event in solar_events
+        )
+        if not in_window:
+            continue
+        eligible = []
+        met = 0
+        for member_index in range(member_count):
+            try:
+                low = low_members[member_index][time_index]
+                mid = mid_members[member_index][time_index]
+                high = high_members[member_index][time_index]
+            except IndexError:
+                continue
+            if low is None or mid is None or high is None:
+                continue
+            eligible.append(member_index)
+            if (
+                low < LIMITS.golden_low_cloud_max_pct
+                and LIMITS.golden_mid_high_cloud_min_pct <= mid <= LIMITS.golden_mid_high_cloud_max_pct
+                and LIMITS.golden_mid_high_cloud_min_pct <= high <= LIMITS.golden_mid_high_cloud_max_pct
+            ):
+                met += 1
+        probabilities[timestamp] = 100.0 * met / len(eligible) if eligible else None
+    return probabilities
+
+
 def fetch_marine_data(location: Location) -> tuple[
     list[str], list[float | None], list[float | None], float | None, float | None
 ]:
@@ -182,6 +284,12 @@ def fetch_initialization_times() -> tuple[dict[str, datetime], list[str]]:
             "reference_time",
             False,
         ),
+        (
+            "ECMWF IFS 0.25 Golden Hour ensemble",
+            GOLDEN_HOUR_RUN_URL,
+            "reference_time",
+            False,
+        ),
     ]
     for model_name, url, key, is_unix_time in sources:
         try:
@@ -211,6 +319,7 @@ def main(location: Location) -> None:
         "Frost": "#1E88E5",
         "Snowfall": "#00BCD4",
         "Heavy rain": "#43A047",
+        "Golden Hour": "#D4A017",
     }
     has_data = False
 
@@ -235,6 +344,18 @@ def main(location: Location) -> None:
             has_data = True
         except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
             notes.append(f"{label}: unavailable ({exc})")
+
+    golden_label = "Golden Hour"
+    event_data[golden_label] = {}
+    try:
+        cloud_times, cloud_members, cloud_latitude, cloud_longitude = fetch_golden_hour_clouds(location)
+        solar_events, solar_latitude, solar_longitude = fetch_sunrise_sunset(location)
+        grid_locations["ECMWF IFS 0.25 Golden Hour ensemble"] = (cloud_latitude, cloud_longitude)
+        grid_locations["Sunrise / sunset"] = (solar_latitude, solar_longitude)
+        event_data[golden_label] = golden_hour_probabilities(cloud_times, cloud_members, solar_events)
+        has_data = has_data or bool(event_data[golden_label])
+    except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+        notes.append(f"Golden Hour: unavailable ({exc})")
 
     marine_times: list[str] = []
     sea_level_values: list[float | None] = []
@@ -417,6 +538,10 @@ def main(location: Location) -> None:
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
         "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
         "Ground frost uses 2 m air temperature as a proxy. "
+        f"Golden Hour bars show the percentage of global ECMWF IFS 0.25 ensemble members with low cloud "
+        f"<{LIMITS.golden_low_cloud_max_pct:g}% and both mid and high cloud between "
+        f"{LIMITS.golden_mid_high_cloud_min_pct:g}% and {LIMITS.golden_mid_high_cloud_max_pct:g}%, "
+        f"during two-hour windows centered on sunrise and sunset. "
         "When bars overlap, higher values are drawn behind lower values."
     )
     if location.include_marine:
@@ -432,7 +557,7 @@ def main(location: Location) -> None:
         f"{model}: {value.strftime('%a %d %b %Y %H:%M')}"
         for model, value in initialization_times.items()
     ) + "."
-    for model_name in ("ECMWF IFS ensemble",):
+    for model_name in ("ECMWF IFS ensemble", "ECMWF IFS 0.25 Golden Hour ensemble"):
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
     if location.include_marine:
