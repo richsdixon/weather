@@ -181,9 +181,9 @@ def main() -> None:
     notes: list[str] = []
     grid_locations: dict[str, tuple[float | None, float | None]] = {}
     colors = {
-        "Wind > 40 mph": "#E53935",
-        "Fog (Vis < 1km)": "#424242",
-        "Ground Frost": "#1E88E5",
+        "Wind": "#E53935",
+        "Mist/Fog": "#424242",
+        "Frost": "#1E88E5",
         "Snowfall": "#00BCD4",
         "Heavy rain": "#43A047",
     }
@@ -191,11 +191,11 @@ def main() -> None:
 
     # Variables absent from the native ECMWF product are skipped with a visible note.
     definitions = [
-        ("wind_gusts_10m", "Wind > 40 mph", lambda v: v > LIMITS.wind_gust_mph),
-        ("visibility", "Fog (Vis < 1km)", lambda v: v < LIMITS.fog_visibility_m),
+        ("wind_gusts_10m", "Wind", lambda v: v > LIMITS.wind_gust_mph),
+        ("visibility", "Mist/Fog", lambda v: v < LIMITS.fog_visibility_m),
         # The native ensemble does not report frost directly; 2 m air temperature is
         # used as a practical proxy and is named accordingly in the legend.
-        ("temperature_2m", "Ground Frost", lambda v: v < LIMITS.ground_frost_temp_c),
+        ("temperature_2m", "Frost", lambda v: v < LIMITS.ground_frost_temp_c),
         ("snowfall", "Snowfall", lambda v: v > LIMITS.snowfall_cm),
         ("rain", "Heavy rain", lambda v: v > LIMITS.heavy_rain_mm_per_hour),
     ]
@@ -413,13 +413,13 @@ def main() -> None:
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
 #run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
-.chart-legend{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 12px;width:100%;padding:0 8px;box-sizing:border-box;margin:0 0 14px}}
-.legend-item{{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
+.chart-legend{{display:flex;flex-wrap:nowrap;justify-content:space-between;gap:4px 18px;width:100%;padding:0 8px;box-sizing:border-box;margin:-20px 0 14px;overflow-x:auto}}
+.legend-item{{display:flex;flex:0 0 auto;align-items:center;gap:8px;min-width:0;padding:4px 0;white-space:nowrap;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
 .legend-marine-swatch{{position:relative;display:inline-block;flex:0 0 12px;width:12px;height:10px;background:rgba(150,150,150,.28)}}
 .legend-marine-swatch::after{{content:"";position:absolute;left:0;right:0;top:4px;border-top:2px solid #777}}
-@media(max-width:420px){{.chart-legend{{column-gap:6px}}.legend-item{{gap:5px}}}}
+@media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
 <p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p>
