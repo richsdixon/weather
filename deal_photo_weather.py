@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Create an interactive Deal (Kent) photo-weather ensemble chart.
+
+Install the two dependencies with: python -m pip install requests plotly
+Run: python deal_photo_weather.py
+
+Thresholds are grouped in Thresholds below. The output HTML is self-contained
+and can be opened locally in a browser.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import requests
+import plotly.graph_objects as go
+from plotly.offline import plot
+
+
+# Deal seafront / town centre, Kent. Change these if you want another spot.
+LATITUDE = 51.223
+LONGITUDE = 1.404
+TIMEZONE = "Europe/London"
+FORECAST_DAYS = 5
+OUTPUT_FILE = Path("deal_photo_weather.html")
+FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
+
+# Open-Meteo's ECMWF IFS native 9 km European ensemble model.
+ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
+# Marine forecasts are a separate model/API, not members of the atmospheric ensemble.
+MARINE_MODEL = "ecmwf_wam"
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    # A member counts when its hourly forecast is strictly above the threshold.
+    wind_gust_mph: float = 40.0
+    fog_visibility_m: float = 1000.0
+    ground_frost_temp_c: float = 0.0
+    snowfall_cm: float = 0.1
+    heavy_rain_mm_per_hour: float = 4.0
+    high_wave_m: float = 2.0
+
+
+LIMITS = Thresholds()
+ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
+MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
+TIMEOUT_SECONDS = 30
+
+
+def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    response = requests.get(url, params=params, timeout=TIMEOUT_SECONDS)
+    response.raise_for_status()
+    payload = response.json()
+    if "error" in payload:
+        raise RuntimeError(payload.get("reason", "Open-Meteo returned an API error"))
+    return payload
+
+
+def member_series(hourly: dict[str, Any], variable: str) -> list[list[float | None]]:
+    """Return one series per ensemble member, tolerating different member key styles."""
+    keys = [key for key in hourly if key == variable or key.startswith(variable + "_")]
+    keys.sort(key=lambda key: ("member" not in key, key))
+    result: list[list[float | None]] = []
+    for key in keys:
+        values = hourly.get(key)
+        if isinstance(values, list):
+            result.append(values)
+    return result
+
+
+def member_probability(series: list[list[float | None]], test) -> list[float | None]:
+    if not series:
+        return []
+    length = min(map(len, series))
+    probabilities = []
+    for index in range(length):
+        values = [member[index] for member in series if member[index] is not None]
+        probabilities.append(
+            100.0 * sum(bool(test(value)) for value in values) / len(values) if values else None
+        )
+    return probabilities
+
+
+def fetch_ensemble_variable(
+    variable: str, wind_unit: str = "mph"
+) -> tuple[list[str], list[list[float | None]], float | None, float | None]:
+    params = {
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "timezone": TIMEZONE,
+        "forecast_days": FORECAST_DAYS,
+        "models": ENSEMBLE_MODEL,
+        "hourly": variable,
+        "wind_speed_unit": wind_unit,
+        "precipitation_unit": "mm",
+    }
+    data = get_json(ENSEMBLE_URL, params)
+    hourly = data.get("hourly", {})
+    times = hourly.get("time", [])
+    series = member_series(hourly, variable)
+    if not series:
+        raise RuntimeError(f"No member series returned for {variable}")
+    return times, series, data.get("latitude"), data.get("longitude")
+
+
+def fetch_wave_data() -> tuple[list[str], list[float | None], float | None, float | None]:
+    data = get_json(
+        MARINE_URL,
+        {
+            "latitude": LATITUDE,
+            "longitude": LONGITUDE,
+            "timezone": TIMEZONE,
+            "forecast_days": FORECAST_DAYS,
+            "models": MARINE_MODEL,
+            "hourly": "wave_height",
+        },
+    )
+    hourly = data.get("hourly", {})
+    return hourly.get("time", []), hourly.get("wave_height", []), data.get("latitude"), data.get("longitude")
+
+
+def parse_times(times: list[str]) -> list[datetime]:
+    return [datetime.fromisoformat(value) for value in times]
+
+
+def format_coordinates(latitude: float | None, longitude: float | None) -> str:
+    if latitude is None or longitude is None:
+        return "not returned by API"
+    lat_direction = "N" if latitude >= 0 else "S"
+    lon_direction = "E" if longitude >= 0 else "W"
+    return f"{abs(latitude):.4f}° {lat_direction}, {abs(longitude):.4f}° {lon_direction}"
+
+
+def main() -> None:
+    event_data: dict[str, dict[datetime, float | None]] = {}
+    notes: list[str] = []
+    grid_locations: dict[str, tuple[float | None, float | None]] = {}
+    colors = {
+        "Wind > 40 mph": "#636EFA",
+        "Fog (Vis < 1km)": "#EF553B",
+        "Ground Frost": "#00CC96",
+        "Snowfall": "#AB63FA",
+        "Heavy rain": "#FFA15A",
+        "High waves >2m": "#19D3F3",
+    }
+    has_data = False
+
+    # Variables absent from the native ECMWF product are skipped with a visible note.
+    definitions = [
+        ("wind_gusts_10m", "Wind > 40 mph", lambda v: v > LIMITS.wind_gust_mph),
+        ("visibility", "Fog (Vis < 1km)", lambda v: v < LIMITS.fog_visibility_m),
+        # The native ensemble does not report frost directly; 2 m air temperature is
+        # used as a practical proxy and is named accordingly in the legend.
+        ("temperature_2m", "Ground Frost", lambda v: v < LIMITS.ground_frost_temp_c),
+        ("snowfall", "Snowfall", lambda v: v > LIMITS.snowfall_cm),
+        ("rain", "Heavy rain", lambda v: v > LIMITS.heavy_rain_mm_per_hour),
+    ]
+
+    for variable, label, test in definitions:
+        event_data[label] = {}
+        try:
+            times, members, grid_latitude, grid_longitude = fetch_ensemble_variable(variable)
+            grid_locations["ECMWF ensemble"] = (grid_latitude, grid_longitude)
+            values = member_probability(members, test)
+            event_data[label].update(zip(parse_times(times[: len(values)]), values))
+            has_data = True
+        except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+            notes.append(f"{label}: unavailable ({exc})")
+
+    wave_label = "High waves >2m"
+    event_data[wave_label] = {}
+    try:
+        wave_times, wave_heights, grid_latitude, grid_longitude = fetch_wave_data()
+        grid_locations["ECMWF WAM marine"] = (grid_latitude, grid_longitude)
+        wave_values = [100.0 if value is not None and value > LIMITS.high_wave_m else 0.0 for value in wave_heights]
+        event_data[wave_label].update(zip(parse_times(wave_times[: len(wave_values)]), wave_values))
+        has_data = True
+    except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+        notes.append(f"High waves: unavailable ({exc})")
+
+    if not has_data:
+        raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
+
+    # Create one legend item per condition, then one bar trace per timestamp/condition.
+    # At each timestamp, draw larger bars first (behind) and smaller bars last (in front).
+    fig = go.Figure()
+    for label, color in colors.items():
+        fig.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                name=label,
+                legendgroup=label,
+                showlegend=True,
+                marker={"color": color, "opacity": 0.9, "symbol": "square", "size": 10},
+            )
+        )
+
+    # Derive bar widths from every forecast timestep, including zero-probability times.
+    # Otherwise an isolated nonzero event would stretch to the next event and look smeared.
+    forecast_timeline = sorted({time for values in event_data.values() for time in values})
+    widths_ms: dict[datetime, int] = {}
+    for index, timestamp in enumerate(forecast_timeline):
+        gaps = []
+        if index:
+            gaps.append((timestamp - forecast_timeline[index - 1]).total_seconds() * 1000)
+        if index + 1 < len(forecast_timeline):
+            gaps.append((forecast_timeline[index + 1] - timestamp).total_seconds() * 1000)
+        widths_ms[timestamp] = int(min(gaps) * 0.8) if gaps else 45 * 60 * 1000
+
+    for timestamp in forecast_timeline:
+        bars = [
+            (values[timestamp], label)
+            for label, values in event_data.items()
+            if timestamp in values and values[timestamp] is not None
+        ]
+        for probability, label in sorted(bars, reverse=True):
+            fig.add_trace(
+                go.Bar(
+                    x=[timestamp],
+                    y=[probability],
+                    width=[widths_ms[timestamp]],
+                    name=label,
+                    legendgroup=label,
+                    showlegend=False,
+                    marker={"color": colors[label], "opacity": 0.78, "line": {"width": 0}},
+                    hovertemplate=(
+                        "%{x|%a %-d %b %H%M}<br>%{y:.0f}%"
+                        "<extra>" + label + "</extra>"
+                    ),
+                )
+            )
+    fig.update_layout(
+        title="Deal, Kent — photo weather opportunities",
+        xaxis={
+            # The first traces are legend-only proxies with null x-values, so do not
+            # rely on Plotly's automatic axis-type detection here.
+            "type": "date",
+            "title": "Local date and time",
+            "tickformat": "%a %-d %b %H%M",
+            "tickangle": -90,
+            "dtick": 6 * 60 * 60 * 1000,
+            "range": [forecast_timeline[0], forecast_timeline[-1]],
+            "automargin": True,
+        },
+        yaxis={"title": "Ensemble members meeting threshold (%)", "range": [0, 100], "ticksuffix": "%"},
+        barmode="overlay",
+        bargap=0,
+        hovermode="closest",
+        legend={
+            "orientation": "v",
+            "x": 1.02,
+            "xanchor": "left",
+            "y": 1.0,
+            "yanchor": "top",
+            "font": {"size": 12},
+            "tracegroupgap": 0,
+            "groupclick": "togglegroup",
+        },
+        # Extra right margin keeps the full last legend label visible.
+        margin={"b": 210, "l": 75, "r": 360, "t": 80},
+        font={"family": "Figtree", "size": 13, "color": "#17212b"},
+        title_font={"family": "Figtree", "size": 22},
+        template="plotly_white",
+    )
+
+    disclaimer = (
+        "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
+        "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
+        "Wave height comes from ECMWF WAM in the separate Marine API and is shown as 0% or 100% for that "
+        "single forecast, not as ensemble probability. Ground frost uses 2 m air temperature as a proxy. "
+        "When bars overlap, higher values are drawn behind lower values."
+    )
+    location_blurb = "API-selected grid coordinates — " + "; ".join(
+        f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
+    ) + "."
+    footnotes = "<br>".join([location_blurb, disclaimer, *notes])
+    html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
+    font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
+    document = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deal photo weather</title><style>
+@font-face{{font-family:'Figtree';src:url(data:font/ttf;base64,{font_data}) format('truetype');font-style:normal;font-weight:600;font-display:swap}}
+body{{font-family:'Figtree',sans-serif;font-weight:600;margin:1.5rem;color:#17212b}}#notes{{max-width:1200px;font-size:.9rem;line-height:1.5;color:#43515c}}
+</style></head>
+<body>{html}<p id="notes">{footnotes}</p></body></html>"""
+    OUTPUT_FILE.write_text(document, encoding="utf-8")
+    print(f"Wrote {OUTPUT_FILE.resolve()}")
+
+
+if __name__ == "__main__":
+    main()
