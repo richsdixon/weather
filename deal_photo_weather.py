@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -228,7 +229,9 @@ def main() -> None:
     initialization_times, initialization_errors = fetch_initialization_times()
     notes.extend(initialization_errors)
 
-    # Create one legend item per condition, then one bar trace per timestamp/condition.
+    # Create one hidden legend proxy per condition, then one bar trace per timestamp/condition.
+    # The visible legend is a CSS grid below the Plotly graph, avoiding overlap with
+    # the vertical time labels on narrow screens.
     # At each timestamp, draw larger bars first (behind) and smaller bars last (in front).
     fig = go.Figure()
     for label, color in colors.items():
@@ -239,7 +242,7 @@ def main() -> None:
                 mode="markers",
                 name=label,
                 legendgroup=label,
-                showlegend=True,
+                showlegend=False,
                 marker={"color": color, "opacity": 0.9, "symbol": "square", "size": 10},
             )
         )
@@ -285,7 +288,7 @@ def main() -> None:
             # rely on Plotly's automatic axis-type detection here.
             "type": "date",
             "title": "Local date and time",
-            "tickformat": "%a %-d %b %H%M",
+            "tickformat": "%a %-d %b %H",
             "tickangle": -90,
             "dtick": 6 * 60 * 60 * 1000,
             "range": [forecast_timeline[0], forecast_timeline[-1]],
@@ -295,19 +298,8 @@ def main() -> None:
         barmode="overlay",
         bargap=0,
         hovermode="closest",
-        legend={
-            "orientation": "h",
-            "x": 0.5,
-            "xanchor": "center",
-            "y": -0.75,
-            "yanchor": "top",
-            "entrywidth": 0.32,
-            "entrywidthmode": "fraction",
-            "font": {"size": 12},
-            "tracegroupgap": 0,
-            "groupclick": "togglegroup",
-        },
-        margin={"b": 260, "l": 55, "r": 20, "t": 70},
+        showlegend=False,
+        margin={"b": 180, "l": 55, "r": 20, "t": 70},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
         title_font={"family": "Figtree Black", "size": 22},
         template="plotly_white",
@@ -331,6 +323,12 @@ def main() -> None:
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
+    legend_items = "".join(
+        f'<button class="legend-item" type="button" data-group="{escape(label, quote=True)}" '
+        f'aria-pressed="true"><span class="legend-swatch" style="background:{color}"></span>'
+        f'<span>{escape(label)}</span></button>'
+        for label, color in colors.items()
+    )
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
     title_font_data = base64.b64encode(TITLE_FONT_FILE.read_bytes()).decode("ascii")
@@ -341,8 +339,35 @@ def main() -> None:
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
 #run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
+.chart-legend{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 12px;width:100%;padding:0 8px;box-sizing:border-box;margin:-4px 0 14px}}
+.legend-item{{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
+.legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
+.legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
+@media(max-width:420px){{.chart-legend{{column-gap:6px}}.legend-item{{gap:5px}}}}
 </style></head>
-<body>{html}<p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p></body></html>"""
+<body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
+<p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p>
+<script>
+(() => {{
+  const graph = document.querySelector('.plotly-graph-div');
+  const buttons = document.querySelectorAll('.legend-item');
+  const attach = () => {{
+    if (!graph || !graph.data || !window.Plotly) {{ requestAnimationFrame(attach); return; }}
+    buttons.forEach(button => button.addEventListener('click', () => {{
+      const group = button.dataset.group;
+      const indices = graph.data.reduce((found, trace, index) => {{
+        if (trace.legendgroup === group) found.push(index);
+        return found;
+      }}, []);
+      const visible = button.getAttribute('aria-pressed') !== 'true';
+      Plotly.restyle(graph, {{visible: visible ? true : 'legendonly'}}, indices);
+      button.setAttribute('aria-pressed', String(visible));
+      button.classList.toggle('is-hidden', !visible);
+    }}));
+  }};
+  attach();
+}})();
+</script></body></html>"""
     OUTPUT_FILE.write_text(document, encoding="utf-8")
     print(f"Wrote {OUTPUT_FILE.resolve()}")
 
