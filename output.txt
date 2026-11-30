@@ -1,0 +1,79 @@
+Current UTC time: 2026-11-30 11:07 UTC
+Attempting download for 00Z run (time=0, date=0)...
+By downloading data from the ECMWF open data dataset, you agree to the terms: Attribution 4.0 International (CC BY 4.0). Please attribute ECMWF when downloading this data.
+  [00Z] Downloaded step t+24h from Azure
+  [00Z] Downloaded step t+12h from Azure
+  [00Z] Downloaded step t+27h from Azure
+  [00Z] Downloaded step t+03h from Azure
+  [00Z] Downloaded step t+18h from Azure
+  [00Z] Downloaded step t+15h from Azure
+  [00Z] Downloaded step t+21h from Azure
+  [00Z] Downloaded step t+09h from Azure
+  [00Z] Downloaded step t+30h from Azure
+  [00Z] Downloaded step t+06h from Azure
+  [00Z] Downloaded step t+36h from Azure
+  [00Z] Downloaded step t+39h from Azure
+  [00Z] Downloaded step t+45h from Azure
+  [00Z] Downloaded step t+57h from Azure
+  [00Z] Downloaded step t+54h from Azure
+  [00Z] Downloaded step t+48h from Azure
+  [00Z] Downloaded step t+42h from Azure
+  [00Z] Downloaded step t+51h from Azure
+  [00Z] Downloaded step t+33h from Azure
+  [00Z] Downloaded step t+60h from Azure
+  [00Z] Downloaded step t+78h from Azure
+  [00Z] Downloaded step t+72h from Azure
+  [00Z] Downloaded step t+69h from Azure
+  [00Z] Downloaded step t+75h from Azure
+  [00Z] Downloaded step t+63h from Azure
+  [00Z] Downloaded step t+84h from Azure
+  [00Z] Downloaded step t+66h from Azure
+  [00Z] Downloaded step t+81h from Azure
+  [00Z] Downloaded step t+90h from Azure
+  [00Z] Downloaded step t+87h from Azure
+Concatenating step files into pg.grib2...
+Downloading land-sea mask for 00Z run...
+Land-sea mask downloaded successfully.
+Download script complete.
+Current UTC time: 2026-11-30 11:09 UTC
+Attempting download for 00Z run (time=0, date=0)...
+By downloading data from the ECMWF open data dataset, you agree to the terms: Attribution 4.0 International (CC BY 4.0). Please attribute ECMWF when downloading this data.
+  [00Z] Downloaded step t+30h from Azure
+  [00Z] Downloaded step t+21h from Azure
+  [00Z] Downloaded step t+03h from Azure
+  [00Z] Downloaded step t+27h from Azure
+  [00Z] Downloaded step t+09h from Azure
+  [00Z] Downloaded step t+06h from Azure
+  [00Z] Downloaded step t+24h from Azure
+  [00Z] Downloaded step t+12h from Azure
+  [00Z] Downloaded step t+18h from Azure
+  [00Z] Downloaded step t+15h from Azure
+  [00Z] Downloaded step t+36h from Azure
+  [00Z] Downloaded step t+42h from Azure
+  [00Z] Downloaded step t+33h from Azure
+  [00Z] Downloaded step t+39h from Azure
+  [00Z] Downloaded step t+45h from Azure
+  [00Z] Downloaded step t+57h from Azure
+  [00Z] Downloaded step t+48h from Azure
+  [00Z] Downloaded step t+60h from Azure
+  [00Z] Downloaded step t+51h from Azure
+  [00Z] Downloaded step t+54h from Azure
+  [00Z] Downloaded step t+63h from Azure
+  [00Z] Downloaded step t+66h from Azure
+  [00Z] Downloaded step t+69h from Azure
+  [00Z] Downloaded step t+72h from Azure
+  [00Z] Downloaded step t+81h from Azure
+  [00Z] Downloaded step t+75h from Azure
+  [00Z] Downloaded step t+87h from Azure
+  [00Z] Downloaded step t+90h from Azure
+  [00Z] Downloaded step t+78h from Azure
+  [00Z] Downloaded step t+84h from Azure
+Concatenating step files into pg.grib2...
+Downloading land-sea mask for 00Z run...
+Land-sea mask downloaded successfully.
+Land-sea mask ready.
+Processing GRIB dataset with xarray...
+Calculations complete for 50 members.
+Summary figure saved to gust_summary_2x2.png
+Cleaning up temporary GRIB files...
+Processing complete.
