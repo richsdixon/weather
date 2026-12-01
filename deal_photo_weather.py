@@ -799,6 +799,7 @@ def main(location: Location) -> None:
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
             '<span>Sea height + wave (red = E wind)</span></button>'
         )
+    legend_class = "chart-legend chart-legend-deal" if location.include_marine else "chart-legend"
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
     title_font_data = base64.b64encode(TITLE_FONT_FILE.read_bytes()).decode("ascii")
@@ -811,12 +812,14 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 #run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
 .chart-legend{{display:flex;flex-wrap:nowrap;justify-content:space-between;gap:4px 18px;width:100%;padding:0 8px;box-sizing:border-box;margin:-30px 0 14px;overflow-x:auto}}
 .legend-item{{display:flex;flex:0 0 auto;align-items:center;gap:8px;min-width:0;padding:4px 0;white-space:nowrap;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
+.chart-legend-deal{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-flow:row}}
+.chart-legend-deal .legend-item[data-group="Total water level"]{{grid-column:span 2}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
 .legend-marine-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:3px;background:linear-gradient(90deg,#111 0 50%,#d7191c 50% 100%)}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
-<body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
+<body>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
 <p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p>
 <script>
 (() => {{
