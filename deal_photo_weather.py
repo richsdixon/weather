@@ -11,6 +11,7 @@ and can be opened locally in a browser.
 from __future__ import annotations
 
 import argparse
+import csv
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -83,6 +84,9 @@ ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 TIMEOUT_SECONDS = 30
+HISTORICAL_START_DATE = "2022-11-23"
+MARINE_HISTORY_ARCHIVE = Path(__file__).resolve().parent / "marine_history.csv"
+MARINE_HISTORY_MODELS = "ecmwf_wam,ecmwf_wam025,best_match,meteofrance_currents"
 ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs_europe_ensemble/latest.json"
 GOLDEN_HOUR_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs025/latest.json"
 
@@ -283,6 +287,145 @@ def fetch_wind_direction(location: Location) -> tuple[list[str], list[float | No
     )
 
 
+def _historical_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def fetch_historical_marine_chunk(
+    location: Location, start_date: str, end_date: str
+) -> list[dict[str, Any]]:
+    """Fetch historical total-water-level components with the attached model fallback order."""
+    data = get_json(
+        MARINE_URL,
+        {
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "hourly": "wave_height,sea_level_height_msl",
+            "models": MARINE_HISTORY_MODELS,
+            "cell_selection": "sea",
+            "timezone": "UTC",
+            "start_date": start_date,
+            "end_date": end_date,
+        },
+    )
+    hourly = data.get("hourly", {})
+    times = hourly.get("time", [])
+    wave_suffixes = ("_ecmwf_wam", "_ecmwf_wam025", "_marine_best_match")
+    sea_level_suffixes = ("_meteofrance_currents", "_marine_best_match", "_ecmwf_wam025", "_ecmwf_wam")
+
+    def first_value(variable: str, suffixes: tuple[str, ...], index: int) -> float | None:
+        for suffix in suffixes:
+            values = hourly.get(variable + suffix, [])
+            if index < len(values):
+                value = _historical_float(values[index])
+                if value is not None:
+                    return value
+        return None
+
+    records = []
+    for index, timestamp in enumerate(times):
+        wave_height = first_value("wave_height", wave_suffixes, index)
+        sea_level = first_value("sea_level_height_msl", sea_level_suffixes, index)
+        if wave_height is not None and sea_level is not None:
+            records.append({
+                "time": datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc).isoformat(),
+                "wave_height": wave_height,
+                "sea_level_height_msl": sea_level,
+            })
+    return records
+
+
+def read_marine_history(archive_path: Path) -> dict[str, dict[str, Any]]:
+    records: dict[str, dict[str, Any]] = {}
+    if not archive_path.exists():
+        return records
+    with archive_path.open("r", newline="", encoding="utf-8") as archive:
+        for row in csv.DictReader(archive):
+            wave_height = _historical_float(row.get("wave_height"))
+            sea_level = _historical_float(row.get("sea_level_height_msl"))
+            if wave_height is not None and sea_level is not None:
+                records[row["time"]] = {
+                    "time": row["time"],
+                    "wave_height": wave_height,
+                    "sea_level_height_msl": sea_level,
+                }
+    return records
+
+
+def write_marine_history(archive_path: Path, records: dict[str, dict[str, Any]]) -> None:
+    temporary_path = archive_path.with_suffix(archive_path.suffix + ".tmp")
+    with temporary_path.open("w", newline="", encoding="utf-8") as archive:
+        writer = csv.DictWriter(archive, fieldnames=("time", "wave_height", "sea_level_height_msl"))
+        writer.writeheader()
+        for timestamp in sorted(records):
+            writer.writerow(records[timestamp])
+    temporary_path.replace(archive_path)
+
+
+def update_marine_history(location: Location) -> list[dict[str, Any]]:
+    """Backfill once and then incrementally keep the hourly marine archive current."""
+    archive_path = MARINE_HISTORY_ARCHIVE
+    records = read_marine_history(archive_path)
+    now_utc = datetime.now(timezone.utc)
+    yesterday = (now_utc - timedelta(days=1)).date()
+    default_start = datetime.strptime(HISTORICAL_START_DATE, "%Y-%m-%d").date()
+    valid_times = sorted(datetime.fromisoformat(timestamp) for timestamp in records)
+    ranges: list[tuple[datetime.date, datetime.date]] = []
+
+    if valid_times:
+        first_date = valid_times[0].date()
+        last_date = valid_times[-1].date()
+        if first_date > default_start:
+            ranges.append((default_start, first_date))
+        if last_date < yesterday:
+            ranges.append((last_date, yesterday))
+    else:
+        ranges.append((default_start, yesterday))
+
+    for range_start, range_end in ranges:
+        cursor = range_start
+        while cursor <= range_end:
+            chunk_end = min(cursor + timedelta(days=364), range_end)
+            print(f"Fetching historical marine data {cursor} to {chunk_end}...")
+            rows = fetch_historical_marine_chunk(
+                location, cursor.isoformat(), chunk_end.isoformat()
+            )
+            for row in rows:
+                records[row["time"]] = row
+            if rows:
+                write_marine_history(archive_path, records)
+            cursor = chunk_end + timedelta(days=1)
+
+    if ranges:
+        if not records:
+            raise RuntimeError("Open-Meteo returned no complete historical sea-level and wave values")
+        write_marine_history(archive_path, records)
+        print(f"Saved {len(records):,} hourly records to {archive_path}.")
+    return [records[timestamp] for timestamp in sorted(records)]
+
+
+def historical_95th_percentile(records: list[dict[str, Any]]) -> tuple[float | None, int]:
+    """Return the linearly interpolated 95th percentile of sea level plus wave height."""
+    values = sorted(
+        record["sea_level_height_msl"] + record["wave_height"]
+        for record in records
+        if record.get("sea_level_height_msl") is not None and record.get("wave_height") is not None
+    )
+    if not values:
+        return None, 0
+    rank = (len(values) - 1) * 0.95
+    lower = int(rank)
+    upper = min(lower + 1, len(values) - 1)
+    fraction = rank - lower
+    return values[lower] + fraction * (values[upper] - values[lower]), len(values)
+
+
 def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
 
@@ -406,6 +549,22 @@ def main(location: Location) -> None:
                 marine_wind_directions = [None] * len(marine_times)
                 notes.append(f"Wind direction: unavailable; sea + wave line will remain dark ({exc})")
 
+    marine_history_p95: float | None = None
+    marine_history_count = 0
+    marine_history_start: str | None = None
+    marine_history_end: str | None = None
+    if location.include_marine:
+        try:
+            marine_history = update_marine_history(location)
+            marine_history_p95, marine_history_count = historical_95th_percentile(marine_history)
+            if marine_history:
+                marine_history_start = marine_history[0]["time"][:10]
+                marine_history_end = marine_history[-1]["time"][:10]
+            if marine_history_p95 is None:
+                notes.append("Historical sea + wave percentile unavailable: no complete values returned")
+        except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
+            notes.append(f"Historical sea + wave percentile unavailable ({exc})")
+
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
 
@@ -471,22 +630,29 @@ def main(location: Location) -> None:
         # Match the attached example: sea level plus the full significant wave height.
         # Colour each forecast segment red if either endpoint has an easterly
         # (NE through SE) 10 m wind direction, 45°–135° inclusive.
-        segment_colors = []
+        segment_styles = []
         for index in range(len(marine_timeline) - 1):
             directions = marine_wind_directions[index:index + 2]
             easterly = any(direction is not None and 45.0 <= direction <= 135.0 for direction in directions)
-            segment_colors.append("#d7191c" if easterly else "#111111")
+            levels = total_water_level_values[index:index + 2]
+            exceeds_history = (
+                marine_history_p95 is not None
+                and any(value is not None and value > marine_history_p95 for value in levels)
+            )
+            segment_styles.append(("#d7191c" if easterly else "#111111", exceeds_history))
 
         run_start = 0
-        while run_start < len(segment_colors):
-            color = segment_colors[run_start]
+        while run_start < len(segment_styles):
+            color, exceeds_history = segment_styles[run_start]
             run_end = run_start + 1
-            while run_end < len(segment_colors) and segment_colors[run_end] == color:
+            while run_end < len(segment_styles) and segment_styles[run_end] == (color, exceeds_history):
                 run_end += 1
             run_times = marine_timeline[run_start:run_end + 1]
             run_levels = total_water_level_values[run_start:run_end + 1]
             run_directions = marine_wind_directions[run_start:run_end + 1]
             direction_label = "E-quadrant wind (45°–135°)" if color == "#d7191c" else "Other wind direction"
+            if exceeds_history:
+                direction_label += " · above historical 95th percentile"
             fig.add_trace(
                 go.Scatter(
                     x=run_times,
@@ -496,7 +662,7 @@ def main(location: Location) -> None:
                     name="Total sea height + wave height",
                     legendgroup=marine_group,
                     yaxis="y2",
-                    line={"color": color, "width": 2.5},
+                    line={"color": color, "width": 5.0 if exceeds_history else 2.5},
                     connectgaps=False,
                     showlegend=False,
                     hovertemplate=(
@@ -602,6 +768,12 @@ def main(location: Location) -> None:
             "Line segments are red when the Open-Meteo 10 m wind direction is from 45° to 135° inclusive "
             "(NE through SE), and dark grey for other or unavailable wind directions."
         )
+        if marine_history_p95 is not None:
+            disclaimer += (
+                f" The line is thicker above the historical 95th percentile ({marine_history_p95:.2f} m), "
+                f"calculated from {marine_history_count:,} hourly sea + wave values "
+                f"from {marine_history_start} to {marine_history_end}."
+            )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
     ) + "."

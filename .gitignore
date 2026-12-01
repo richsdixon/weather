@@ -4,3 +4,6 @@ wunderground_weather.csv
 *.grib2
 *.tmp
 step_*.tmp
+
+# Local rolling archive used for Deal marine percentiles
+marine_history.csv
