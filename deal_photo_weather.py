@@ -262,6 +262,27 @@ def fetch_marine_data(location: Location) -> tuple[
     )
 
 
+def fetch_wind_direction(location: Location) -> tuple[list[str], list[float | None], float | None, float | None]:
+    """Fetch hourly 10 m wind direction, in degrees clockwise from north."""
+    data = get_json(
+        FORECAST_URL,
+        {
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "timezone": location.timezone,
+            "forecast_days": FORECAST_DAYS,
+            "hourly": "wind_direction_10m",
+        },
+    )
+    hourly = data.get("hourly", {})
+    return (
+        hourly.get("time", []),
+        hourly.get("wind_direction_10m", []),
+        data.get("latitude"),
+        data.get("longitude"),
+    )
+
+
 def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
 
@@ -359,22 +380,31 @@ def main(location: Location) -> None:
         notes.append(f"Golden Hour: unavailable ({exc})")
 
     marine_times: list[str] = []
-    sea_level_values: list[float | None] = []
-    crest_values: list[float | None] = []
+    total_water_level_values: list[float | None] = []
+    marine_wind_directions: list[float | None] = []
     if location.include_marine:
         try:
             (marine_times, wave_heights, sea_levels, grid_latitude, grid_longitude) = fetch_marine_data(location)
             grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
             marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
             marine_times = marine_times[:marine_length]
-            sea_level_values = sea_levels[:marine_length]
-            crest_values = [
-                sea_level + 0.5 * wave_height if sea_level is not None and wave_height is not None else None
-                for sea_level, wave_height in zip(sea_level_values, wave_heights[:marine_length])
+            total_water_level_values = [
+                sea_level + wave_height if sea_level is not None and wave_height is not None else None
+                for sea_level, wave_height in zip(sea_levels[:marine_length], wave_heights[:marine_length])
             ]
-            has_data = has_data or any(value is not None for value in crest_values)
+            has_data = has_data or any(value is not None for value in total_water_level_values)
         except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
-            notes.append(f"Marine crest line: unavailable ({exc})")
+            notes.append(f"Marine sea + wave line: unavailable ({exc})")
+
+        if marine_times:
+            try:
+                wind_times, wind_directions, wind_latitude, wind_longitude = fetch_wind_direction(location)
+                grid_locations["10 m wind direction"] = (wind_latitude, wind_longitude)
+                directions_by_time = dict(zip(parse_times(wind_times), wind_directions))
+                marine_wind_directions = [directions_by_time.get(timestamp) for timestamp in parse_times(marine_times)]
+            except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+                marine_wind_directions = [None] * len(marine_times)
+                notes.append(f"Wind direction: unavailable; sea + wave line will remain dark ({exc})")
 
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
@@ -436,44 +466,47 @@ def main(location: Location) -> None:
                     ),
                 )
             )
-    if marine_timeline:
-        marine_group = "Sea level + ½ wave height"
-        # The first line is the MSL baseline; the next trace fills the half-wave
-        # crest elevation band between that baseline and the calculated crest.
-        fig.add_trace(
-            go.Scatter(
-                x=marine_timeline,
-                y=sea_level_values,
-                mode="lines",
-                name="Sea level height (MSL)",
-                legendgroup=marine_group,
-                yaxis="y2",
-                line={"color": "#777777", "width": 2},
-                connectgaps=False,
-                hovertemplate=(
-                    "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m MSL"
-                    "<extra>sea_level_height_msl</extra>"
-                ),
+    if marine_timeline and total_water_level_values:
+        marine_group = "Total water level"
+        # Match the attached example: sea level plus the full significant wave height.
+        # Colour each forecast segment red if either endpoint has an easterly
+        # (NE through SE) 10 m wind direction, 45°–135° inclusive.
+        segment_colors = []
+        for index in range(len(marine_timeline) - 1):
+            directions = marine_wind_directions[index:index + 2]
+            easterly = any(direction is not None and 45.0 <= direction <= 135.0 for direction in directions)
+            segment_colors.append("#d7191c" if easterly else "#111111")
+
+        run_start = 0
+        while run_start < len(segment_colors):
+            color = segment_colors[run_start]
+            run_end = run_start + 1
+            while run_end < len(segment_colors) and segment_colors[run_end] == color:
+                run_end += 1
+            run_times = marine_timeline[run_start:run_end + 1]
+            run_levels = total_water_level_values[run_start:run_end + 1]
+            run_directions = marine_wind_directions[run_start:run_end + 1]
+            direction_label = "E-quadrant wind (45°–135°)" if color == "#d7191c" else "Other wind direction"
+            fig.add_trace(
+                go.Scatter(
+                    x=run_times,
+                    y=run_levels,
+                    customdata=run_directions,
+                    mode="lines",
+                    name="Total sea height + wave height",
+                    legendgroup=marine_group,
+                    yaxis="y2",
+                    line={"color": color, "width": 2.5},
+                    connectgaps=False,
+                    showlegend=False,
+                    hovertemplate=(
+                        "%{x|%a %-d %b %H%M}<br>Total sea + wave: %{y:.2f} m MSL"
+                        "<br>Wind direction: %{customdata:.0f}°"
+                        f"<extra>{direction_label}</extra>"
+                    ),
+                )
             )
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=marine_timeline,
-                y=crest_values,
-                mode="lines",
-                name="Sea level + half significant wave height",
-                legendgroup=marine_group,
-                yaxis="y2",
-                line={"color": "rgba(150,150,150,0.4)", "width": 1},
-                fill="tonexty",
-                fillcolor="rgba(150,150,150,0.28)",
-                connectgaps=False,
-                hovertemplate=(
-                    "%{x|%a %-d %b %H%M}<br>Expected crest: %{y:.2f} m MSL"
-                    "<extra>Sea level + ½ significant wave height</extra>"
-                ),
-            )
-        )
+            run_start = run_end
 
     tick_start = forecast_timeline[0].replace(minute=0, second=0, microsecond=0)
     tick_start += timedelta(hours=(-tick_start.hour) % 6)
@@ -543,7 +576,7 @@ def main(location: Location) -> None:
     if location.include_marine:
         fig.update_layout(
             yaxis2={
-                "title": "Sea Height + Waves (m)",
+                "title": "Sea Height + Waves (m MSL)",
                 "overlaying": "y",
                 "side": "right",
                 "tick0": 0,
@@ -565,9 +598,9 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         disclaimer += (
-            " The marine series uses a mid-grey sea_level_height_msl baseline and a light-grey filled band "
-            "up to sea_level_height_msl + 0.5 × wave_height, shown in metres relative to global mean sea level; "
-            "it is not an ensemble probability. Sea level already includes tides and pressure effects."
+            " The Deal marine line is sea_level_height_msl + wave_height (m MSL) from the Open-Meteo Marine API. "
+            "Line segments are red when the Open-Meteo 10 m wind direction is from 45° to 135° inclusive "
+            "(NE through SE), and dark grey for other or unavailable wind directions."
         )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
@@ -590,9 +623,9 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         legend_items += (
-            '<button class="legend-item" type="button" data-group="Sea level + ½ wave height" '
+            '<button class="legend-item" type="button" data-group="Total water level" '
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-            '<span>Sea level + ½ wave height</span></button>'
+            '<span>Sea height + wave (red = E wind)</span></button>'
         )
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
     font_data = base64.b64encode(FONT_FILE.read_bytes()).decode("ascii")
@@ -608,8 +641,7 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .legend-item{{display:flex;flex:0 0 auto;align-items:center;gap:8px;min-width:0;padding:4px 0;white-space:nowrap;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
-.legend-marine-swatch{{position:relative;display:inline-block;flex:0 0 12px;width:12px;height:10px;background:rgba(150,150,150,.28)}}
-.legend-marine-swatch::after{{content:"";position:absolute;left:0;right:0;top:4px;border-top:2px solid #777}}
+.legend-marine-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:3px;background:linear-gradient(90deg,#111 0 50%,#d7191c 50% 100%)}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="chart-legend" aria-label="Photo weather legend">{legend_items}</div>
