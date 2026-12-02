@@ -342,14 +342,22 @@ for chart_idx, (title, _, thresholds) in enumerate(bin_specs):
         col=1,
     )
 
-tick_times = [time for time in times if time.hour in (0, 12)]
+day_starts = pd.date_range(times[0].normalize(), times[-1].normalize(), freq="D", tz=times.tz)
+day_tick_times = []
+day_tick_labels = []
+for day in day_starts:
+    interval_start = max(day, times[0])
+    interval_end = min(day + pd.Timedelta(days=1), times[-1])
+    day_tick_times.append(interval_start + (interval_end - interval_start) / 2)
+    day_tick_labels.append(day.strftime("%a %d"))
 interactive_fig.update_xaxes(
     range=[times[0], times[-1]],
     tickmode="array",
-    tickvals=tick_times,
-    ticktext=[time.strftime("%a %d %b %HZ") for time in tick_times],
+    tickvals=day_tick_times,
+    ticktext=day_tick_labels,
     hoverformat="%a %d %HZ",
     tickangle=0,
+    tickfont={"family": "Arial, sans-serif", "size": 13, "weight": "bold"},
 )
 interactive_fig.update_layout(
     height=1050,
