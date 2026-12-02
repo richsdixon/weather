@@ -408,5 +408,11 @@ for font_path, font_weight in ((FONT_REGULAR, 400), (FONT_BOLD, 700)):
     )
 font_css += "</style>"
 html = interactive_path.read_text()
-interactive_path.write_text(html.replace("</head>", f"{font_css}</head>", 1))
+run_metadata = (
+    f'<meta name="ecmwf-run-initialisation" '
+    f'content="{run_initialisation:%Y-%m-%dT%H:%M:%SZ}">'
+)
+interactive_path.write_text(
+    html.replace("</head>", f"{run_metadata}{font_css}</head>", 1)
+)
 print(f"Saved interactive chart to {interactive_path}")
