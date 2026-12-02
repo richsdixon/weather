@@ -300,10 +300,7 @@ for chart_idx, (title, _, thresholds) in enumerate(bin_specs):
                 stackgroup=f"bin-{chart_idx}",
                 name=label,
                 showlegend=False,
-                hovertemplate=(
-                    f"{title}<br>{label}<br>"
-                    "%{x|%a %d %b %H:%MZ}<br>%{y:.0f}%<extra></extra>"
-                ),
+                hovertemplate=f"{label}  %{{y:.0f}}%<extra></extra>",
             ),
             row=chart_idx + 1,
             col=1,
@@ -351,12 +348,14 @@ interactive_fig.update_xaxes(
     tickmode="array",
     tickvals=tick_times,
     ticktext=[time.strftime("%a %d %b %HZ") for time in tick_times],
+    hoverformat="%a %d %HZ",
     tickangle=0,
 )
 interactive_fig.update_layout(
-    height=1450,
+    height=1050,
     margin={"l": 75, "r": 30, "t": 100, "b": 80},
-    hovermode="x",
+    hovermode="x unified",
+    hoverlabel={"font": {"family": "Arial, sans-serif", "size": 11}, "namelength": -1},
     font={"family": "Arial, sans-serif", "size": 12},
     paper_bgcolor="white",
     plot_bgcolor="white",
@@ -384,5 +383,10 @@ interactive_fig.add_annotation(
     font={"family": "Arial, sans-serif", "size": 11, "color": "black"},
 )
 interactive_path = Path(__file__).with_name("interactive.html")
-interactive_fig.write_html(interactive_path, include_plotlyjs="cdn", full_html=True)
+interactive_fig.write_html(
+    interactive_path,
+    include_plotlyjs="cdn",
+    full_html=True,
+    config={"responsive": True, "displaylogo": False},
+)
 print(f"Saved interactive chart to {interactive_path}")
