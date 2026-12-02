@@ -1,3 +1,4 @@
+import base64
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -332,7 +333,7 @@ for chart_idx, (title, _, thresholds) in enumerate(bin_specs):
         bordercolor="black",
         borderwidth=1,
         borderpad=5,
-        font={"family": "Arial, sans-serif", "size": 13, "color": "black"},
+        font={"family": "Figtree, sans-serif", "size": 13, "color": "black"},
     )
     interactive_fig.update_yaxes(
         title_text="Ensemble (%)",
@@ -357,14 +358,14 @@ interactive_fig.update_xaxes(
     ticktext=day_tick_labels,
     hoverformat="%a %d %HZ",
     tickangle=0,
-    tickfont={"family": "Arial, sans-serif", "size": 13, "weight": "bold"},
+    tickfont={"family": "Figtree, sans-serif", "size": 13, "weight": "bold"},
 )
 interactive_fig.update_layout(
     height=1050,
     margin={"l": 75, "r": 30, "t": 100, "b": 80},
     hovermode="x unified",
-    hoverlabel={"font": {"family": "Arial, sans-serif", "size": 11}, "namelength": -1},
-    font={"family": "Arial, sans-serif", "size": 12},
+    hoverlabel={"font": {"family": "Figtree, sans-serif", "size": 11}, "namelength": -1},
+    font={"family": "Figtree, sans-serif", "size": 12},
     paper_bgcolor="white",
     plot_bgcolor="white",
 )
@@ -377,7 +378,7 @@ interactive_fig.add_annotation(
     yanchor="top",
     text=f"<b>{LOCATION_NAME} — ECMWF IFS ensemble initialised {run_initialisation:%a %d %b %HZ}</b>",
     showarrow=False,
-    font={"family": "Arial, sans-serif", "size": 18, "color": "black"},
+    font={"family": "Figtree, sans-serif", "size": 18, "color": "black"},
 )
 interactive_fig.add_annotation(
     x=0.99,
@@ -388,7 +389,7 @@ interactive_fig.add_annotation(
     yanchor="top",
     text=f"Job run {job_run_time:%a %d %b %H:%MZ}",
     showarrow=False,
-    font={"family": "Arial, sans-serif", "size": 11, "color": "black"},
+    font={"family": "Figtree, sans-serif", "size": 11, "color": "black"},
 )
 interactive_path = Path(__file__).with_name("interactive.html")
 interactive_fig.write_html(
@@ -397,4 +398,15 @@ interactive_fig.write_html(
     full_html=True,
     config={"responsive": True, "displaylogo": False},
 )
+font_css = "<style>"
+for font_path, font_weight in ((FONT_REGULAR, 400), (FONT_BOLD, 700)):
+    font_data = base64.b64encode(Path(font_path).read_bytes()).decode("ascii")
+    font_css += (
+        "@font-face{font-family:'Figtree';"
+        f"src:url(data:font/ttf;base64,{font_data}) format('truetype');"
+        f"font-weight:{font_weight};font-style:normal;font-display:swap;}}"
+    )
+font_css += "</style>"
+html = interactive_path.read_text()
+interactive_path.write_text(html.replace("</head>", f"{font_css}</head>", 1))
 print(f"Saved interactive chart to {interactive_path}")
