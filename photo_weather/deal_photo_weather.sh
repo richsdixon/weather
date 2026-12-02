@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-cd /home/richd/git/weather
+cd /home/richd/git/weather/photo_weather
 PYTHON=/home/richd/git/weather/richard/bin/python
 
 "$PYTHON" deal_photo_weather.py --location deal
