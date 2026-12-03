@@ -25,39 +25,53 @@ HTML = r'''<!doctype html>
     @FONT_CSS@
     :root { color-scheme: light; font-family: Figtree, sans-serif; }
     body { margin: 0; color: #171717; background: #fff; }
-    main { max-width: 1280px; margin: 0 auto; padding: 24px 26px 32px; }
-    h1 { margin: 0 0 8px; font-size: 1.55rem; }
-    .intro { margin: 0 0 20px; color: #444; }
-    .search { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    main { max-width: 1280px; margin: 0 auto; padding: 16px 26px 26px; }
+    h1 { margin: 0 0 4px; font-size: 1.45rem; }
+    .intro { margin: 0 0 12px; color: #444; }
+    #control-panel { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+    .location-picker { position: relative; flex: 1 1 420px; max-width: 650px; }
+    .search { display: flex; gap: 8px; align-items: center; }
     input { box-sizing: border-box; width: min(460px, 100%); padding: 11px 12px;
       border: 1px solid #777; border-radius: 4px; font: inherit; }
     button { padding: 11px 16px; color: #fff; background: #176b91; border: 0;
       border-radius: 4px; font: inherit; font-weight: 700; cursor: pointer; }
     button:disabled { opacity: .55; cursor: wait; }
-    #status { min-height: 1.5em; margin: 11px 0 0; color: #444; }
-    #suggestions { display: grid; gap: 5px; max-width: 700px; margin-top: 8px; }
+    #status { min-height: 1.3em; margin: 5px 0 0; color: #444; }
+    #suggestions { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0;
+      display: grid; gap: 4px; max-height: 230px; overflow-y: auto; margin: 0;
+      padding: 4px; background: #fff; border-radius: 4px; box-shadow: 0 3px 12px #0003; }
     .suggestion { padding: 9px 11px; text-align: left; color: #171717;
       background: #f5f7f8; border: 1px solid #d5dadd; font-weight: 400; }
     .suggestion[aria-pressed="true"] { border-color: #176b91; background: #e8f4f8; }
-    #selected { margin: 10px 0; font-weight: 700; }
+    #selected { flex: 1 1 260px; margin: 0; font-weight: 700; }
+    #load-button { flex: 0 0 auto; }
     #chart { width: 100%; min-height: 800px; }
     .note { margin-top: 8px; color: #555; font-size: .88rem; }
-    @media (max-width: 600px) { main { padding: 18px 12px; } #chart { min-height: 650px; } }
+    @media (max-width: 700px) {
+      main { padding: 14px 12px; }
+      .location-picker { flex-basis: 100%; max-width: none; }
+      #selected { flex-basis: 100%; }
+      #chart { min-height: 650px; }
+    }
   </style>
 </head>
 <body>
 <main>
   <h1>Winter ensemble forecast by location</h1>
   <p class="intro">Search for a place, choose the matching result, then load its ECMWF IFS ensemble chart.</p>
-  <form id="search-form" autocomplete="off">
-    <div class="search">
-      <input id="location-query" type="search" placeholder="Town, city or postcode" aria-label="Search location" required>
-      <button id="search-button" type="submit">Search locations</button>
+  <div id="control-panel">
+    <div class="location-picker">
+      <form id="search-form" autocomplete="off">
+        <div class="search">
+          <input id="location-query" type="search" placeholder="Town, city or postcode" aria-label="Search location" required>
+          <button id="search-button" type="submit">Search</button>
+        </div>
+      </form>
+      <div id="suggestions" role="listbox" aria-label="Matching locations"></div>
     </div>
-  </form>
-  <div id="suggestions" role="listbox" aria-label="Matching locations"></div>
-  <p id="selected" aria-live="polite">Choose a location from the search results.</p>
-  <button id="load-button" type="button" disabled>Load forecast chart</button>
+    <p id="selected" aria-live="polite">Choose a location from the search results.</p>
+    <button id="load-button" type="button" disabled>Load forecast</button>
+  </div>
   <p id="status" role="status" aria-live="polite"></p>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
   <p class="note">Forecast data are requested only after you select a location and load its chart. Location search uses Open-Meteo geocoding.</p>
@@ -101,6 +115,7 @@ HTML = r'''<!doctype html>
       selectedLocation = null;
       loadButton.disabled = true;
       if (!data.results?.length) {
+        suggestions.replaceChildren();
         status.textContent = "No matching locations found. Try adding a region or country.";
         return;
       }
@@ -202,6 +217,8 @@ HTML = r'''<!doctype html>
         ticktext.push(new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "2-digit", timeZone: "UTC"}).format(day));
       }
       if (day >= first && day <= last) shapes.push({type: "line", xref: "x", yref: "paper", x0: day, x1: day, y0: 0, y1: 1, line: {color: "rgba(0,0,0,.18)", width: 1}});
+      const midday = new Date(day.getTime() + 12 * 3600000);
+      if (midday >= first && midday <= last) shapes.push({type: "line", xref: "x", yref: "paper", x0: midday, x1: midday, y0: 0, y1: 1, line: {color: "rgba(0,0,0,.24)", width: 1, dash: "dash"}});
       cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
 
@@ -242,7 +259,6 @@ HTML = r'''<!doctype html>
         tickangle: 0, tickfont: {family: "Figtree, sans-serif", size: 13, weight: "bold"},
         hoverformat: "%a %d %b %HZ", range: [x[0], x[x.length - 1]]};
     });
-    layout.xaxis.title = {text: "Forecast time (UTC)"};
     const jobTime = new Date().toISOString().replace("T", " ").slice(0, 16) + "Z";
     layout.annotations.push({x: 0.99, y: 1.045, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top", text: `Chart requested ${jobTime}`, showarrow: false, font: {family: "Figtree, sans-serif", size: 11}});
     Plotly.newPlot("chart", traces, layout, {responsive: true, displaylogo: false});
