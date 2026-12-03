@@ -1,0 +1,302 @@
+"""Build the on-demand, browser-based location winter forecast page.
+
+Run this small generator to write interactive_location.html beside this file.
+Forecast requests happen in the browser only after a user selects a geocoded
+location and presses the chart button; this script itself does not fetch weather.
+"""
+
+from base64 import b64encode
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+OUTPUT = HERE / "interactive_location.html"
+FONT_REGULAR = Path("/home/richd/.local/share/fonts/Figtree-Regular.ttf")
+FONT_BOLD = Path("/home/richd/.local/share/fonts/Figtree-Bold.ttf")
+
+HTML = r'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Winter ensemble forecast by location</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    @FONT_CSS@
+    :root { color-scheme: light; font-family: Figtree, sans-serif; }
+    body { margin: 0; color: #171717; background: #fff; }
+    main { max-width: 1280px; margin: 0 auto; padding: 24px 26px 32px; }
+    h1 { margin: 0 0 8px; font-size: 1.55rem; }
+    .intro { margin: 0 0 20px; color: #444; }
+    .search { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    input { box-sizing: border-box; width: min(460px, 100%); padding: 11px 12px;
+      border: 1px solid #777; border-radius: 4px; font: inherit; }
+    button { padding: 11px 16px; color: #fff; background: #176b91; border: 0;
+      border-radius: 4px; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #status { min-height: 1.5em; margin: 11px 0 0; color: #444; }
+    #suggestions { display: grid; gap: 5px; max-width: 700px; margin-top: 8px; }
+    .suggestion { padding: 9px 11px; text-align: left; color: #171717;
+      background: #f5f7f8; border: 1px solid #d5dadd; font-weight: 400; }
+    .suggestion[aria-pressed="true"] { border-color: #176b91; background: #e8f4f8; }
+    #selected { margin: 10px 0; font-weight: 700; }
+    #chart { width: 100%; min-height: 800px; }
+    .note { margin-top: 8px; color: #555; font-size: .88rem; }
+    @media (max-width: 600px) { main { padding: 18px 12px; } #chart { min-height: 650px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Winter ensemble forecast by location</h1>
+  <p class="intro">Search for a place, choose the matching result, then load its ECMWF IFS ensemble chart.</p>
+  <form id="search-form" autocomplete="off">
+    <div class="search">
+      <input id="location-query" type="search" placeholder="Town, city or postcode" aria-label="Search location" required>
+      <button id="search-button" type="submit">Search locations</button>
+    </div>
+  </form>
+  <div id="suggestions" role="listbox" aria-label="Matching locations"></div>
+  <p id="selected" aria-live="polite">Choose a location from the search results.</p>
+  <button id="load-button" type="button" disabled>Load forecast chart</button>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="chart" aria-label="Ensemble forecast chart"></div>
+  <p class="note">Forecast data are requested only after you select a location and load its chart. Location search uses Open-Meteo geocoding.</p>
+</main>
+<script>
+(() => {
+  const ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble";
+  const MODEL = "ecmwf_ifs025";
+  const VARIABLES = ["temperature_2m", "snowfall", "temperature_850hPa",
+    "geopotential_height_500hPa", "geopotential_height_1000hPa"];
+  const MEMBER_COLUMNS = ["control", ...Array.from({length: 50}, (_, i) => `member_${String(i + 1).padStart(2, "0")}`)];
+  const COLOR_LOW_TO_HIGH = ["#489F46", "#8FBF49", "#E0E3E6", "#37C3EE", "#0E86C8"];
+  const PANELS = [
+    {title: "T2m (°C)", variable: "temperature_2m", cuts: [0, 5, 10, 15]},
+    {title: "T850 (°C)", variable: "temperature_850hPa", cuts: [-10, -5, 0, 5]},
+    {title: "Thickness (dam)", variable: "thickness_dam", cuts: [522, 528, 534, 540]},
+    {title: "Snowfall (cm/h)", variable: "snowfall", cuts: [0, 0.5, 1, 2.5]}
+  ];
+  let selectedLocation = null;
+  let searchTimer = null;
+  const input = document.getElementById("location-query");
+  const suggestions = document.getElementById("suggestions");
+  const selected = document.getElementById("selected");
+  const status = document.getElementById("status");
+  const loadButton = document.getElementById("load-button");
+
+  function locationLabel(place) {
+    return [place.name, place.admin1, place.country].filter((part, index, parts) => part && parts.indexOf(part) === index).join(", ");
+  }
+
+  async function searchLocations(query) {
+    if (query.trim().length < 2) return;
+    status.textContent = "Searching locations…";
+    const url = new URL("https://geocoding-api.open-meteo.com/v1/search");
+    url.search = new URLSearchParams({name: query.trim(), count: "8", language: "en", format: "json"});
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Location search failed (${response.status}).`);
+      const data = await response.json();
+      suggestions.replaceChildren();
+      selectedLocation = null;
+      loadButton.disabled = true;
+      if (!data.results?.length) {
+        status.textContent = "No matching locations found. Try adding a region or country.";
+        return;
+      }
+      for (const place of data.results) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "suggestion";
+        button.setAttribute("role", "option");
+        button.setAttribute("aria-pressed", "false");
+        button.textContent = `${locationLabel(place)} (${Number(place.latitude).toFixed(3)}, ${Number(place.longitude).toFixed(3)})`;
+        button.addEventListener("click", () => {
+          selectedLocation = place;
+          for (const item of suggestions.children) item.setAttribute("aria-pressed", String(item === button));
+          selected.textContent = `Selected: ${locationLabel(place)} — ${Number(place.latitude).toFixed(4)}, ${Number(place.longitude).toFixed(4)}`;
+          loadButton.disabled = false;
+          status.textContent = "Location recognised. Load the chart when ready.";
+        });
+        suggestions.append(button);
+      }
+      status.textContent = "Select the location you mean. No forecast has been requested yet.";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  input.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    suggestions.replaceChildren();
+    selectedLocation = null;
+    loadButton.disabled = true;
+    if (input.value.trim().length >= 2) searchTimer = setTimeout(() => searchLocations(input.value), 350);
+  });
+  document.getElementById("search-form").addEventListener("submit", event => {
+    event.preventDefault();
+    clearTimeout(searchTimer);
+    searchLocations(input.value);
+  });
+
+  function binLabels(cuts) {
+    return [`≤${cuts[0]}`, ...cuts.slice(1).map((upper, i) => `${cuts[i]}–${upper}`), `>${cuts[cuts.length - 1]}`];
+  }
+  function binIndex(value, cuts) {
+    for (let i = 0; i < cuts.length; i++) if (value <= cuts[i]) return i;
+    return 4;
+  }
+  function dataColumns(hourly, variable) {
+    const columns = {};
+    if (Array.isArray(hourly[variable])) columns.control = hourly[variable];
+    const pattern = new RegExp(`^${variable}_member(?:_)?(\\d+)$`);
+    for (const [key, values] of Object.entries(hourly)) {
+      const match = key.match(pattern);
+      if (match) columns[`member_${String(Number(match[1])).padStart(2, "0")}`] = values;
+    }
+    const absent = MEMBER_COLUMNS.filter(name => !Array.isArray(columns[name]));
+    if (absent.length) throw new Error(`The API response did not include all 51 ensemble members for ${variable}.`);
+    return columns;
+  }
+  function thicknessColumns(hourly) {
+    const z500 = dataColumns(hourly, "geopotential_height_500hPa");
+    const z1000 = dataColumns(hourly, "geopotential_height_1000hPa");
+    return Object.fromEntries(MEMBER_COLUMNS.map(name => [name, z500[name].map((value, i) => (value - z1000[name][i]) / 10)]));
+  }
+  function getBins(columns, cuts, count) {
+    return Array.from({length: count}, (_, timeIndex) => {
+      const bins = [0, 0, 0, 0, 0];
+      for (const member of MEMBER_COLUMNS) {
+        const value = Number(columns[member][timeIndex]);
+        if (Number.isFinite(value)) bins[binIndex(value, cuts)] += 1;
+      }
+      const total = bins.reduce((sum, value) => sum + value, 0);
+      return bins.map(value => total ? value * 100 / total : 0);
+    });
+  }
+  function formatTime(value) {
+    const date = new Date(value);
+    return new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "2-digit", month: "short", hour: "2-digit", hourCycle: "h23", timeZone: "UTC"}).format(date).replace(",", "") + "Z";
+  }
+  function drawChart(hourly, place, initTime) {
+    const times = hourly.time;
+    if (!Array.isArray(times) || !times.length) throw new Error("The ensemble response contained no forecast times.");
+    const start = Date.parse(initTime);
+    const indexes = times.map((time, i) => Date.parse(time) >= start ? i : -1).filter(i => i >= 0);
+    if (!indexes.length) throw new Error("No forecast timesteps were found at or after the latest model initialization.");
+    const x = indexes.map(i => new Date(times[i] + (times[i].endsWith("Z") ? "" : "Z")));
+    const thickness = thicknessColumns(hourly);
+    const traces = [];
+    const annotations = [];
+    const shapes = [];
+    const tickvals = [];
+    const ticktext = [];
+    const first = new Date(x[0]);
+    const last = new Date(x[x.length - 1]);
+    const cursor = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), first.getUTCDate()));
+    while (cursor <= last) {
+      const day = new Date(cursor);
+      const within = x.filter(time => time >= day && time < new Date(day.getTime() + 86400000));
+      if (within.length) {
+        tickvals.push(new Date((within[0].getTime() + within[within.length - 1].getTime()) / 2));
+        ticktext.push(new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "2-digit", timeZone: "UTC"}).format(day));
+      }
+      if (day >= first && day <= last) shapes.push({type: "line", xref: "x", yref: "paper", x0: day, x1: day, y0: 0, y1: 1, line: {color: "rgba(0,0,0,.18)", width: 1}});
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    PANELS.forEach((panel, panelIndex) => {
+      const columns = panel.variable === "thickness_dam" ? thickness : dataColumns(hourly, panel.variable);
+      const allBins = getBins(columns, panel.cuts, times.length);
+      const labels = binLabels(panel.cuts);
+      const isSnow = panel.variable === "snowfall";
+      const colors = isSnow ? COLOR_LOW_TO_HIGH : [...COLOR_LOW_TO_HIGH].reverse();
+      const stackOrder = isSnow ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4];
+      for (const bin of stackOrder) {
+        traces.push({x, y: indexes.map(i => allBins[i][bin]), type: "scatter", mode: "lines",
+          line: {color: colors[bin], width: 0.4}, fillcolor: colors[bin], stackgroup: `panel-${panelIndex}`,
+          name: labels[bin], showlegend: false,
+          hovertemplate: `${labels[bin]}  %{y:.0f}%<extra></extra>`, xaxis: panelIndex ? `x${panelIndex + 1}` : "x",
+          yaxis: panelIndex ? `y${panelIndex + 1}` : "y"});
+      }
+      const yDomainTop = 1 - panelIndex * 0.248;
+      annotations.push({x: 0.995, y: yDomainTop - 0.005, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top",
+        text: `<b>${panel.title}</b>&nbsp;&nbsp;` + labels.map((label, i) => `<span style="color:${colors[i]}">■</span> ${label}`).join("&nbsp;"),
+        showarrow: false, bgcolor: "rgba(255,255,255,.78)", bordercolor: "black", borderwidth: 1, borderpad: 4,
+        font: {family: "Figtree, sans-serif", size: 12, color: "#111"}});
+    });
+    const layout = {
+      height: 1050, margin: {l: 75, r: 24, t: 100, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
+      font: {family: "Figtree, sans-serif", size: 12}, hovermode: "x unified",
+      hoverlabel: {font: {family: "Figtree, sans-serif", size: 11}, namelength: -1},
+      grid: {rows: 4, columns: 1, pattern: "independent"}, annotations, shapes,
+      title: {text: `<b>${locationLabel(place)} — ECMWF IFS ensemble initialised ${formatTime(initTime)}</b>`, x: 0.01, xanchor: "left", y: 0.99, font: {family: "Figtree, sans-serif", size: 18}},
+      showlegend: false
+    };
+    PANELS.forEach((_, i) => {
+      const axis = i ? `yaxis${i + 1}` : "yaxis";
+      layout[axis] = {domain: [1 - (i + 1) * 0.245, 1 - i * 0.245 - 0.025], range: [0, 100], dtick: 20, title: {text: "Ensemble (%)"}, gridcolor: "#ddd"};
+      const xaxis = i ? `xaxis${i + 1}` : "xaxis";
+      layout[xaxis] = {anchor: i ? `y${i + 1}` : "y", matches: i ? "x" : undefined,
+        showticklabels: i === PANELS.length - 1, tickmode: "array", tickvals, ticktext,
+        tickangle: 0, tickfont: {family: "Figtree, sans-serif", size: 13, weight: "bold"},
+        hoverformat: "%a %d %b %HZ", range: [x[0], x[x.length - 1]]};
+    });
+    layout.xaxis.title = {text: "Forecast time (UTC)"};
+    const jobTime = new Date().toISOString().replace("T", " ").slice(0, 16) + "Z";
+    layout.annotations.push({x: 0.99, y: 1.045, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top", text: `Chart requested ${jobTime}`, showarrow: false, font: {family: "Figtree, sans-serif", size: 11}});
+    Plotly.newPlot("chart", traces, layout, {responsive: true, displaylogo: false});
+  }
+
+  loadButton.addEventListener("click", async () => {
+    if (!selectedLocation) return;
+    loadButton.disabled = true;
+    status.textContent = "Fetching the ECMWF IFS ensemble forecast for this location…";
+    try {
+      const params = new URLSearchParams({latitude: selectedLocation.latitude, longitude: selectedLocation.longitude,
+        models: MODEL, forecast_days: "15", timezone: "UTC", timeformat: "iso8601", hourly: VARIABLES.join(",")});
+      const response = await fetch(`${ENSEMBLE_URL}?${params}`);
+      if (!response.ok) {
+        let detail = "";
+        try { detail = (await response.json()).reason || ""; } catch (_) {}
+        throw new Error(detail || `Forecast request failed (${response.status}).`);
+      }
+      const data = await response.json();
+      const metaResponse = await fetch("https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json");
+      if (!metaResponse.ok) throw new Error(`Could not retrieve the ensemble model initialization time (${metaResponse.status}).`);
+      const metadata = await metaResponse.json();
+      const initTime = new Date(metadata.last_run_initialisation_time * 1000).toISOString();
+      drawChart(data.hourly, selectedLocation, initTime);
+      status.textContent = `Forecast loaded for ${locationLabel(selectedLocation)}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      loadButton.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>
+'''
+
+
+def main() -> None:
+    font_css = ""
+    font_faces = []
+    for font_path, weight in ((FONT_REGULAR, 400), (FONT_BOLD, 700)):
+        if font_path.is_file():
+            encoded = b64encode(font_path.read_bytes()).decode("ascii")
+            font_faces.append(
+                "@font-face{font-family:Figtree;"
+                f"src:url(data:font/ttf;base64,{encoded}) format('truetype');"
+                f"font-weight:{weight};font-style:normal;font-display:swap;}}"
+            )
+    if font_faces:
+        font_css = "\n".join(font_faces)
+    OUTPUT.write_text(HTML.replace("@FONT_CSS@", font_css), encoding="utf-8")
+    print(f"Wrote {OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()
