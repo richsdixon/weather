@@ -70,7 +70,7 @@ HTML = r'''<!doctype html>
       <div id="suggestions" role="listbox" aria-label="Matching locations"></div>
     </div>
     <p id="selected" aria-live="polite">Choose a location from the search results.</p>
-    <button id="load-button" type="button" disabled>Load forecast</button>
+    <button id="load-button" type="button" disabled>Reload Forecast</button>
   </div>
   <p id="status" role="status" aria-live="polite"></p>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
@@ -131,7 +131,7 @@ HTML = r'''<!doctype html>
           suggestions.replaceChildren();
           selected.textContent = `Selected: ${locationLabel(place)} — ${Number(place.latitude).toFixed(4)}, ${Number(place.longitude).toFixed(4)}`;
           loadButton.disabled = false;
-          status.textContent = "Location recognised. Load the chart when ready.";
+          loadForecast();
         });
         suggestions.append(button);
       }
@@ -264,7 +264,7 @@ HTML = r'''<!doctype html>
     Plotly.newPlot("chart", traces, layout, {responsive: true, displaylogo: false});
   }
 
-  loadButton.addEventListener("click", async () => {
+  async function loadForecast() {
     if (!selectedLocation) return;
     loadButton.disabled = true;
     status.textContent = "Fetching the ECMWF IFS ensemble forecast for this location…";
@@ -289,7 +289,8 @@ HTML = r'''<!doctype html>
     } finally {
       loadButton.disabled = false;
     }
-  });
+  }
+  loadButton.addEventListener("click", loadForecast);
 })();
 </script>
 </body>
