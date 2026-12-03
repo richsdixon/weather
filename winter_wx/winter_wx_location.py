@@ -40,6 +40,7 @@ HTML = r'''<!doctype html>
     #suggestions { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0;
       display: grid; gap: 4px; max-height: 230px; overflow-y: auto; margin: 0;
       padding: 4px; background: #fff; border-radius: 4px; box-shadow: 0 3px 12px #0003; }
+    #suggestions:empty { display: none; }
     .suggestion { padding: 9px 11px; text-align: left; color: #171717;
       background: #f5f7f8; border: 1px solid #d5dadd; font-weight: 400; }
     .suggestion[aria-pressed="true"] { border-color: #176b91; background: #e8f4f8; }
