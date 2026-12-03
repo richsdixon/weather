@@ -26,7 +26,7 @@ HTML = r'''<!doctype html>
     :root { color-scheme: light; font-family: Figtree, sans-serif; }
     body { margin: 0; color: #171717; background: #fff; }
     main { max-width: 1280px; margin: 0 auto; padding: 16px 26px 26px; }
-    h1 { margin: 0 0 4px; font-size: 1.45rem; }
+    h1 { margin: 0 0 4px; font-size: 1.3rem; }
     .intro { margin: 0 0 12px; color: #444; }
     #control-panel { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
     .location-picker { position: relative; flex: 1 1 420px; max-width: 650px; }
@@ -243,11 +243,11 @@ HTML = r'''<!doctype html>
         font: {family: "Figtree, sans-serif", size: 12, color: "#111"}});
     });
     const layout = {
-      height: 1050, margin: {l: 75, r: 24, t: 100, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
+      height: 1050, margin: {l: 75, r: 24, t: 82, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
       font: {family: "Figtree, sans-serif", size: 12}, hovermode: "x unified",
       hoverlabel: {font: {family: "Figtree, sans-serif", size: 11}, namelength: -1},
       grid: {rows: 4, columns: 1, pattern: "independent"}, annotations, shapes,
-      title: {text: `<b>${locationLabel(place)} — ECMWF IFS ensemble initialised ${formatTime(initTime)}</b>`, x: 0.01, xanchor: "left", y: 0.99, font: {family: "Figtree, sans-serif", size: 18}},
+      title: {text: `<b>${locationLabel(place)} — ECMWF IFS ensemble initialised ${formatTime(initTime)}</b>`, x: 0.01, xanchor: "left", y: 0.965, font: {family: "Figtree, sans-serif", size: 18}},
       showlegend: false
     };
     PANELS.forEach((_, i) => {
