@@ -176,7 +176,7 @@ for chart_idx, (ax, (title, data, thresholds)) in enumerate(zip(axes, bin_specs)
         *[f"{low}–{high}" for low, high in zip(thresholds[:-1], thresholds[1:])],
         f">{thresholds[-1]}",
     ]
-    colors = low_to_high_colors if chart_idx == len(bin_specs) - 1 else low_to_high_colors[::-1]
+    colors = low_to_high_colors[::-1]
     binned = data[member_cols].apply(
         lambda row: pd.cut(row, bins=edges, labels=range(5), include_lowest=True)
         .value_counts(sort=False)
@@ -287,7 +287,7 @@ for chart_idx, (title, _, thresholds) in enumerate(bin_specs):
         *[f"{low}–{high}" for low, high in zip(thresholds[:-1], thresholds[1:])],
         f">{thresholds[-1]}",
     ]
-    colors = plotly_low_to_high if chart_idx == len(bin_specs) - 1 else plotly_low_to_high[::-1]
+    colors = plotly_low_to_high[::-1]
     binned = bin_percentages[title]
     for bin_idx, (label, color) in enumerate(zip(labels, colors)):
         values = binned.apply(lambda row: row[bin_idx])
