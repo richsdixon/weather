@@ -176,7 +176,8 @@ for chart_idx, (ax, (title, data, thresholds)) in enumerate(zip(axes, bin_specs)
         *[f"{low}–{high}" for low, high in zip(thresholds[:-1], thresholds[1:])],
         f">{thresholds[-1]}",
     ]
-    colors = low_to_high_colors[::-1]
+    is_snowfall = chart_idx == len(bin_specs) - 1
+    colors = low_to_high_colors if is_snowfall else low_to_high_colors[::-1]
     binned = data[member_cols].apply(
         lambda row: pd.cut(row, bins=edges, labels=range(5), include_lowest=True)
         .value_counts(sort=False)
@@ -187,7 +188,9 @@ for chart_idx, (ax, (title, data, thresholds)) in enumerate(zip(axes, bin_specs)
     )
     bin_percentages[title] = binned
     bottoms = pd.Series(0.0, index=data.index)
-    for bin_idx, color in enumerate(colors):
+    bin_order = range(4, -1, -1) if is_snowfall else range(5)
+    for bin_idx in bin_order:
+        color = colors[bin_idx]
         values = binned.apply(lambda row: row[bin_idx])
         tops = bottoms + values
         ax.fill_between(times, bottoms, tops, color=color, linewidth=0)
@@ -287,9 +290,12 @@ for chart_idx, (title, _, thresholds) in enumerate(bin_specs):
         *[f"{low}–{high}" for low, high in zip(thresholds[:-1], thresholds[1:])],
         f">{thresholds[-1]}",
     ]
-    colors = plotly_low_to_high[::-1]
+    is_snowfall = chart_idx == len(bin_specs) - 1
+    colors = plotly_low_to_high if is_snowfall else plotly_low_to_high[::-1]
     binned = bin_percentages[title]
-    for bin_idx, (label, color) in enumerate(zip(labels, colors)):
+    bin_order = range(4, -1, -1) if is_snowfall else range(5)
+    for bin_idx in bin_order:
+        label, color = labels[bin_idx], colors[bin_idx]
         values = binned.apply(lambda row: row[bin_idx])
         interactive_fig.add_trace(
             go.Scatter(
