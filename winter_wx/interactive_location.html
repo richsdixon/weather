@@ -113,7 +113,7 @@
         button.textContent = `${locationLabel(place)} (${Number(place.latitude).toFixed(3)}, ${Number(place.longitude).toFixed(3)})`;
         button.addEventListener("click", () => {
           selectedLocation = place;
-          for (const item of suggestions.children) item.setAttribute("aria-pressed", String(item === button));
+          suggestions.replaceChildren();
           selected.textContent = `Selected: ${locationLabel(place)} — ${Number(place.latitude).toFixed(4)}, ${Number(place.longitude).toFixed(4)}`;
           loadButton.disabled = false;
           status.textContent = "Location recognised. Load the chart when ready.";
