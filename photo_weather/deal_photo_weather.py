@@ -524,6 +524,7 @@ def main(location: Location) -> None:
 
     marine_times: list[str] = []
     total_water_level_values: list[float | None] = []
+    sea_level_values: list[float | None] = []
     marine_wind_directions: list[float | None] = []
     if location.include_marine:
         try:
@@ -531,6 +532,7 @@ def main(location: Location) -> None:
             grid_locations["Marine API best match"] = (grid_latitude, grid_longitude)
             marine_length = min(len(marine_times), len(wave_heights), len(sea_levels))
             marine_times = marine_times[:marine_length]
+            sea_level_values = sea_levels[:marine_length]
             total_water_level_values = [
                 sea_level + wave_height if sea_level is not None and wave_height is not None else None
                 for sea_level, wave_height in zip(sea_levels[:marine_length], wave_heights[:marine_length])
@@ -627,6 +629,41 @@ def main(location: Location) -> None:
             )
     if marine_timeline and total_water_level_values:
         marine_group = "Total water level"
+        # Shade the wave-height contribution above the still-water sea level.
+        # Alpha 0.30 makes the black fill 70% transparent; this remains behind
+        # the direction-coloured total sea + wave line.
+        valid_start = None
+        for index in range(len(marine_timeline) + 1):
+            valid = (
+                index < len(marine_timeline)
+                and index < len(sea_level_values)
+                and index < len(total_water_level_values)
+                and sea_level_values[index] is not None
+                and total_water_level_values[index] is not None
+            )
+            if valid and valid_start is None:
+                valid_start = index
+            elif not valid and valid_start is not None:
+                if index - valid_start >= 2:
+                    area_times = marine_timeline[valid_start:index]
+                    area_sea_levels = sea_level_values[valid_start:index]
+                    area_total_levels = total_water_level_values[valid_start:index]
+                    fig.add_trace(
+                        go.Scatter(
+                            x=area_times + area_times[::-1],
+                            y=area_total_levels + area_sea_levels[::-1],
+                            mode="lines",
+                            line={"width": 0, "color": "rgba(0,0,0,0)"},
+                            fill="toself",
+                            fillcolor="rgba(0,0,0,0.30)",
+                            name="Wave height contribution",
+                            legendgroup=marine_group,
+                            yaxis="y2",
+                            hoverinfo="skip",
+                            showlegend=False,
+                        )
+                    )
+                valid_start = None
         # Match the attached example: sea level plus the full significant wave height.
         # Colour each forecast segment red if either endpoint has an easterly
         # (NE through SE) 10 m wind direction, 45°–135° inclusive.
@@ -765,6 +802,7 @@ def main(location: Location) -> None:
     if location.include_marine:
         disclaimer += (
             " The Deal marine line is sea_level_height_msl + wave_height (m MSL) from the Open-Meteo Marine API. "
+            "A black fill at 70% transparency shows the wave-height contribution above sea level. "
             "Line segments are red when the Open-Meteo 10 m wind direction is from 45° to 135° inclusive "
             "(NE through SE), and dark grey for other or unavailable wind directions."
         )
@@ -816,7 +854,7 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .chart-legend-deal .legend-item[data-group="Total water level"]{{grid-column:span 2}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
-.legend-marine-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:3px;background:linear-gradient(90deg,#111 0 50%,#d7191c 50% 100%)}}
+.legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#111 38% 54%,transparent 54%) 0 0/14px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(0,0,0,.3) 22% 80%,transparent 80%)}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
