@@ -8,5 +8,3 @@ step_*.tmp
 # Local rolling archive used for Deal marine percentiles
 marine_history.csv
 
-# Local historical Deal wind/wave query database
-photo_weather/deal_wind_wave_history.sqlite3
