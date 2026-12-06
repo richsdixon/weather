@@ -723,6 +723,15 @@ def main(location: Location) -> None:
         for timestamp in x_tick_times
     ]
     generated_at = datetime.now(ZoneInfo(location.timezone))
+    # Begin at the latest local 6-hour boundary at or before now (00, 06, 12, 18).
+    visible_start = generated_at.replace(
+        hour=(generated_at.hour // 6) * 6,
+        minute=0,
+        second=0,
+        microsecond=0,
+        tzinfo=None,
+    )
+    visible_start = max(visible_start, forecast_timeline[0])
 
     fig.update_layout(
         title={"text": location.title, "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
@@ -735,7 +744,7 @@ def main(location: Location) -> None:
             "tickvals": x_tick_times,
             "ticktext": x_tick_labels,
             "tickangle": -90,
-            "range": [forecast_timeline[0], forecast_timeline[-1]],
+            "range": [visible_start, forecast_timeline[-1]],
             "automargin": True,
         },
         yaxis={
