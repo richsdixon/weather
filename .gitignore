@@ -8,3 +8,5 @@ step_*.tmp
 # Local rolling archive used for Deal marine percentiles
 marine_history.csv
 
+# Local signature used to detect new photographic weather forecast data
+photo_weather/.last_forecast_signature.json
