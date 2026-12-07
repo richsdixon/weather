@@ -410,8 +410,8 @@ def update_marine_history(location: Location) -> list[dict[str, Any]]:
     return [records[timestamp] for timestamp in sorted(records)]
 
 
-def historical_95th_percentile(records: list[dict[str, Any]]) -> tuple[float | None, int]:
-    """Return the linearly interpolated 95th percentile of sea level plus wave height."""
+def historical_967th_percentile(records: list[dict[str, Any]]) -> tuple[float | None, int]:
+    """Return the linearly interpolated 96.7th percentile of sea level plus wave height."""
     values = sorted(
         record["sea_level_height_msl"] + record["wave_height"]
         for record in records
@@ -419,7 +419,7 @@ def historical_95th_percentile(records: list[dict[str, Any]]) -> tuple[float | N
     )
     if not values:
         return None, 0
-    rank = (len(values) - 1) * 0.95
+    rank = (len(values) - 1) * 0.967
     lower = int(rank)
     upper = min(lower + 1, len(values) - 1)
     fraction = rank - lower
@@ -551,18 +551,18 @@ def main(location: Location) -> None:
                 marine_wind_directions = [None] * len(marine_times)
                 notes.append(f"Wind direction: unavailable; sea + wave line will remain dark ({exc})")
 
-    marine_history_p95: float | None = None
+    marine_history_p967: float | None = None
     marine_history_count = 0
     marine_history_start: str | None = None
     marine_history_end: str | None = None
     if location.include_marine:
         try:
             marine_history = update_marine_history(location)
-            marine_history_p95, marine_history_count = historical_95th_percentile(marine_history)
+            marine_history_p967, marine_history_count = historical_967th_percentile(marine_history)
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
-            if marine_history_p95 is None:
+            if marine_history_p967 is None:
                 notes.append("Historical sea + wave percentile unavailable: no complete values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
             notes.append(f"Historical sea + wave percentile unavailable ({exc})")
@@ -673,8 +673,8 @@ def main(location: Location) -> None:
             easterly = any(direction is not None and 45.0 <= direction <= 135.0 for direction in directions)
             levels = total_water_level_values[index:index + 2]
             exceeds_history = (
-                marine_history_p95 is not None
-                and any(value is not None and value > marine_history_p95 for value in levels)
+                marine_history_p967 is not None
+                and any(value is not None and value > marine_history_p967 for value in levels)
             )
             segment_styles.append(("#d7191c" if easterly else "#111111", exceeds_history))
 
@@ -689,7 +689,7 @@ def main(location: Location) -> None:
             run_directions = marine_wind_directions[run_start:run_end + 1]
             direction_label = "E-quadrant wind (45°–135°)" if color == "#d7191c" else "Other wind direction"
             if exceeds_history:
-                direction_label += " · above historical 95th percentile"
+                direction_label += " · above historical 96.7th percentile"
             fig.add_trace(
                 go.Scatter(
                     x=run_times,
@@ -815,9 +815,9 @@ def main(location: Location) -> None:
             "Line segments are red when the Open-Meteo 10 m wind direction is from 45° to 135° inclusive "
             "(NE through SE), and dark grey for other or unavailable wind directions."
         )
-        if marine_history_p95 is not None:
+        if marine_history_p967 is not None:
             disclaimer += (
-                f" The line is thicker above the historical 95th percentile ({marine_history_p95:.2f} m), "
+                f" The line is thicker above the historical 96.7th percentile ({marine_history_p967:.2f} m), "
                 f"calculated from {marine_history_count:,} hourly sea + wave values "
                 f"from {marine_history_start} to {marine_history_end}."
             )
