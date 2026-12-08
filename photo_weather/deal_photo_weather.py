@@ -573,7 +573,7 @@ def main(location: Location) -> None:
 
     marine_history_p967: float | None = None
     marine_history_count = 0
-    sea_level_p90: float | None = None
+    sea_level_p98: float | None = None
     sea_level_history_count = 0
     wave_height_p90: float | None = None
     wave_height_history_count = 0
@@ -583,8 +583,8 @@ def main(location: Location) -> None:
         try:
             marine_history = update_marine_history(location)
             marine_history_p967, marine_history_count = historical_967th_percentile(marine_history)
-            sea_level_p90, sea_level_history_count = historical_percentile(
-                marine_history, "sea_level_height_msl", 0.90
+            sea_level_p98, sea_level_history_count = historical_percentile(
+                marine_history, "sea_level_height_msl", 0.98
             )
             wave_height_p90, wave_height_history_count = historical_percentile(
                 marine_history, "wave_height", 0.90
@@ -592,7 +592,7 @@ def main(location: Location) -> None:
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
-            if marine_history_p967 is None or sea_level_p90 is None or wave_height_p90 is None:
+            if marine_history_p967 is None or sea_level_p98 is None or wave_height_p90 is None:
                 notes.append("Historical marine percentiles unavailable: no complete component values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
             notes.append(f"Historical sea + wave percentile unavailable ({exc})")
@@ -718,13 +718,13 @@ def main(location: Location) -> None:
             if len(sea_points) < 2 or len(total_points) < 2 or any(value is None for value in sea_points + total_points):
                 sea_segment_styles.append(None)
                 continue
-            sea_is_top_decile = sea_level_p90 is not None and any(
-                value > sea_level_p90 for value in sea_points
+            sea_is_top_2pct = sea_level_p98 is not None and any(
+                value > sea_level_p98 for value in sea_points
             )
             total_is_extreme = marine_history_p967 is not None and any(
                 value > marine_history_p967 for value in total_points
             )
-            sea_segment_styles.append(("#d7191c" if sea_is_top_decile else "#111111", total_is_extreme))
+            sea_segment_styles.append(("#d7191c" if sea_is_top_2pct else "#111111", total_is_extreme))
 
         run_start = 0
         while run_start < len(sea_segment_styles):
@@ -746,9 +746,9 @@ def main(location: Location) -> None:
                 for direction, wave, total in zip(run_directions, run_wave_heights, run_total_levels)
             ]
             component_label = (
-                "Sea level above its historical 90th percentile"
+                "Sea level above its historical 98th percentile"
                 if color == "#d7191c"
-                else "Sea level at or below its historical 90th percentile"
+                else "Sea level at or below its historical 98th percentile"
             )
             if total_is_extreme:
                 component_label += " · combined sea + wave above historical 96.7th percentile"
@@ -874,9 +874,9 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         disclaimer += " The Deal marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
-        if sea_level_p90 is not None and wave_height_p90 is not None:
+        if sea_level_p98 is not None and wave_height_p90 is not None:
             disclaimer += (
-                f" The solid sea-level line is red above its separate historical 90th percentile ({sea_level_p90:.2f} m MSL) and dark grey otherwise. "
+                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m MSL) and dark grey otherwise. "
                 f"The wave-height fill is red above its separate historical 90th percentile ({wave_height_p90:.2f} m) and grey otherwise. "
                 f"The thresholds use {sea_level_history_count:,} sea-level and {wave_height_history_count:,} wave values "
                 f"from {marine_history_start} to {marine_history_end}."
