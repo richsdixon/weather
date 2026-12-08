@@ -629,9 +629,8 @@ def main(location: Location) -> None:
             )
     if marine_timeline and total_water_level_values:
         marine_group = "Total water level"
-        # Shade the wave-height contribution above the still-water sea level.
-        # Alpha 0.30 makes the black fill 70% transparent; this remains behind
-        # the direction-coloured total sea + wave line.
+        # Shade wave height above the wind-direction-coloured sea-level line,
+        # reaching the combined sea-level + wave-height value.
         valid_start = None
         for index in range(len(marine_timeline) + 1):
             valid = (
@@ -655,7 +654,7 @@ def main(location: Location) -> None:
                             mode="lines",
                             line={"width": 0, "color": "rgba(0,0,0,0)"},
                             fill="toself",
-                            fillcolor="rgba(0,0,0,0.30)",
+                            fillcolor="rgba(128,128,128,0.35)",
                             name="Wave height contribution",
                             legendgroup=marine_group,
                             yaxis="y2",
@@ -685,26 +684,37 @@ def main(location: Location) -> None:
             while run_end < len(segment_styles) and segment_styles[run_end] == (color, exceeds_history):
                 run_end += 1
             run_times = marine_timeline[run_start:run_end + 1]
-            run_levels = total_water_level_values[run_start:run_end + 1]
+            run_sea_levels = sea_level_values[run_start:run_end + 1]
+            run_total_levels = total_water_level_values[run_start:run_end + 1]
             run_directions = marine_wind_directions[run_start:run_end + 1]
+            run_customdata = [
+                [
+                    direction,
+                    total - sea if total is not None and sea is not None else None,
+                    total,
+                ]
+                for direction, sea, total in zip(run_directions, run_sea_levels, run_total_levels)
+            ]
             direction_label = "E-quadrant wind (45°–135°)" if color == "#d7191c" else "Other wind direction"
             if exceeds_history:
                 direction_label += " · above historical 96.7th percentile"
             fig.add_trace(
                 go.Scatter(
                     x=run_times,
-                    y=run_levels,
-                    customdata=run_directions,
+                    y=run_sea_levels,
+                    customdata=run_customdata,
                     mode="lines",
-                    name="Total sea height + wave height",
+                    name="Sea-level line coloured by wind direction",
                     legendgroup=marine_group,
                     yaxis="y2",
                     line={"color": color, "width": 5.0 if exceeds_history else 2.5},
                     connectgaps=False,
                     showlegend=False,
                     hovertemplate=(
-                        "%{x|%a %-d %b %H%M}<br>Total sea + wave: %{y:.2f} m MSL"
-                        "<br>Wind direction: %{customdata:.0f}°"
+                        "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m MSL"
+                        "<br>Wave height added: %{customdata[1]:.2f} m"
+                        "<br>Sea + wave: %{customdata[2]:.2f} m MSL"
+                        "<br>Wind from: %{customdata[0]:.0f}°"
                         f"<extra>{direction_label}</extra>"
                     ),
                 )
@@ -811,7 +821,7 @@ def main(location: Location) -> None:
     if location.include_marine:
         disclaimer += (
             " The Deal marine line is sea_level_height_msl + wave_height (m MSL) from the Open-Meteo Marine API. "
-            "A black fill at 70% transparency shows the wave-height contribution above sea level. "
+            "The solid line shows sea_level_height_msl and is coloured by wind direction; grey fill above it shows the added wave_height up to the combined sea + wave level. "
             "Line segments are red when the Open-Meteo 10 m wind direction is from 45° to 135° inclusive "
             "(NE through SE), and dark grey for other or unavailable wind directions."
         )
@@ -844,7 +854,7 @@ def main(location: Location) -> None:
         legend_items += (
             '<button class="legend-item" type="button" data-group="Total water level" '
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-            '<span>Sea height + wave (red = E wind)</span></button>'
+            '<span>Sea level line + wave fill (red = E wind)</span></button>'
         )
     legend_class = "chart-legend chart-legend-deal" if location.include_marine else "chart-legend"
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
@@ -863,7 +873,7 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .chart-legend-deal .legend-item[data-group="Total water level"]{{grid-column:span 2}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
-.legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#111 38% 54%,transparent 54%) 0 0/14px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(0,0,0,.3) 22% 80%,transparent 80%)}}
+.legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#111 38% 54%,transparent 54%) 0 0/14px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(128,128,128,.35) 22% 80%,transparent 80%)}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
