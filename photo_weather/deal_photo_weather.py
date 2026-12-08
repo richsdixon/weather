@@ -849,7 +849,7 @@ def main(location: Location) -> None:
             component_label = (
                 "Sea level above its historical 98th percentile"
                 if color == "#d7191c"
-                else "Sea level at or below its historical 98th percentile"
+                else "Sea level"
             )
             if total_is_extreme:
                 component_label += " · combined sea + wave above historical 96.7th percentile"
