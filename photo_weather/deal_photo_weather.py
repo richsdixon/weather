@@ -84,6 +84,7 @@ LIMITS = Thresholds()
 ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 TIMEOUT_SECONDS = 30
 HISTORICAL_START_DATE = "2022-11-23"
 MARINE_HISTORY_ARCHIVE = Path(__file__).resolve().parent / "marine_history.csv"
@@ -342,6 +343,33 @@ def fetch_historical_marine_chunk(
     return records
 
 
+def fetch_historical_wind_chunk(
+    location: Location, start_date: str, end_date: str
+) -> dict[str, float | None]:
+    """Fetch hourly ERA5 10 m wind direction for one historical date range."""
+    data = get_json(
+        ARCHIVE_URL,
+        {
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "hourly": "wind_direction_10m",
+            "models": "era5",
+            "cell_selection": "sea",
+            "timezone": "UTC",
+            "start_date": start_date,
+            "end_date": end_date,
+        },
+    )
+    hourly = data.get("hourly", {})
+    times = hourly.get("time", [])
+    directions = hourly.get("wind_direction_10m", [])
+    return {
+        datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc).isoformat():
+            _historical_float(directions[index]) if index < len(directions) else None
+        for index, timestamp in enumerate(times)
+    }
+
+
 def read_marine_history(archive_path: Path) -> dict[str, dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
     if not archive_path.exists():
@@ -355,6 +383,7 @@ def read_marine_history(archive_path: Path) -> dict[str, dict[str, Any]]:
                     "time": row["time"],
                     "wave_height": wave_height,
                     "sea_level_height_msl": sea_level,
+                    "wind_direction_10m_deg": _historical_float(row.get("wind_direction_10m_deg")),
                 }
     return records
 
@@ -382,6 +411,7 @@ def write_marine_history(archive_path: Path, records: dict[str, dict[str, Any]])
         "sea_level_height_msl",
         "wave_height_percentile",
         "sea_level_height_msl_percentile",
+        "wind_direction_10m_deg",
     )
     with temporary_path.open("w", newline="", encoding="utf-8") as archive:
         writer = csv.DictWriter(archive, fieldnames=fieldnames)
@@ -404,6 +434,7 @@ def write_marine_history(archive_path: Path, records: dict[str, dict[str, Any]])
                 "sea_level_height_msl": sea_level,
                 "wave_height_percentile": f"{wave_percentile:.1f}" if wave_percentile is not None else "",
                 "sea_level_height_msl_percentile": f"{sea_level_percentile:.1f}" if sea_level_percentile is not None else "",
+                "wind_direction_10m_deg": record.get("wind_direction_10m_deg"),
             })
     temporary_path.replace(archive_path)
 
@@ -444,8 +475,36 @@ def update_marine_history(location: Location) -> list[dict[str, Any]]:
 
     if ranges and not records:
         raise RuntimeError("Open-Meteo returned no complete historical sea-level and wave values")
-    # Also rewrite when no new dates were fetched, so old archives gain the
-    # derived percentile columns and their ranks stay current as history grows.
+
+    # Backfill or extend wind direction independently from the marine dataset.
+    # This is ERA5 10 m wind direction; the API may not yet have its latest days.
+    missing_wind_times = [
+        timestamp for timestamp, record in records.items()
+        if record.get("wind_direction_10m_deg") is None
+    ]
+    if missing_wind_times:
+        first_missing = min(datetime.fromisoformat(value).date() for value in missing_wind_times)
+        last_missing = max(datetime.fromisoformat(value).date() for value in missing_wind_times)
+        cursor = first_missing
+        while cursor <= last_missing:
+            chunk_end = min(cursor + timedelta(days=364), last_missing)
+            try:
+                wind_by_time = fetch_historical_wind_chunk(
+                    location, cursor.isoformat(), chunk_end.isoformat()
+                )
+            except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+                print(f"Historical wind direction unavailable for {cursor} to {chunk_end}: {exc}")
+                break
+            updated = 0
+            for timestamp, direction in wind_by_time.items():
+                if timestamp in records and direction is not None:
+                    records[timestamp]["wind_direction_10m_deg"] = direction
+                    updated += 1
+            print(f"Added wind direction to {updated:,} rows for {cursor} to {chunk_end}.")
+            cursor = chunk_end + timedelta(days=1)
+
+    # Also rewrite when no new dates were fetched, so old archives gain all
+    # derived columns and percentile ranks stay current as history grows.
     write_marine_history(archive_path, records)
     if ranges:
         print(f"Saved {len(records):,} hourly records to {archive_path}.")
