@@ -846,13 +846,6 @@ def main(location: Location) -> None:
                 [direction, wave, total]
                 for direction, wave, total in zip(run_directions, run_wave_heights, run_total_levels)
             ]
-            component_label = (
-                "Sea level above its historical 98th percentile"
-                if color == "#d7191c"
-                else "Sea level"
-            )
-            if total_is_extreme:
-                component_label += " · combined sea + wave above historical 96.7th percentile"
             fig.add_trace(
                 go.Scatter(
                     x=run_times,
@@ -866,11 +859,11 @@ def main(location: Location) -> None:
                     connectgaps=False,
                     showlegend=False,
                     hovertemplate=(
-                        "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m MSL"
+                        "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m"
                         "<br>Wave height: %{customdata[1]:.2f} m"
-                        "<br>Sea + wave: %{customdata[2]:.2f} m MSL"
+                        "<br>Sea + wave: %{customdata[2]:.2f} m"
                         "<br>Wind from: %{customdata[0]:.0f}°"
-                        f"<extra>{component_label}</extra>"
+                        "<extra></extra>"
                     ),
                 )
             )
@@ -953,7 +946,7 @@ def main(location: Location) -> None:
     if location.include_marine:
         fig.update_layout(
             yaxis2={
-                "title": "Sea Height + Waves (m MSL)",
+                "title": "Sea Height + Waves (m)",
                 "overlaying": "y",
                 "side": "right",
                 "tick0": 0,
@@ -977,7 +970,7 @@ def main(location: Location) -> None:
         disclaimer += " The Deal marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
         if sea_level_p98 is not None and wave_height_p90 is not None:
             disclaimer += (
-                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m MSL) and dark grey otherwise. "
+                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m) and dark grey otherwise. "
                 f"The wave-height fill is red above its separate historical 90th percentile ({wave_height_p90:.2f} m) and grey otherwise. "
                 f"The thresholds use {sea_level_history_count:,} sea-level and {wave_height_history_count:,} wave values "
                 f"from {marine_history_start} to {marine_history_end}."
