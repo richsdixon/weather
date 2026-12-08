@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import base64
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -359,12 +360,51 @@ def read_marine_history(archive_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def write_marine_history(archive_path: Path, records: dict[str, dict[str, Any]]) -> None:
+    """Write observations plus empirical percentile ranks for each component.
+
+    A percentile rank is the percentage of archived values less than or equal
+    to the row's value, rounded to the nearest 0.1 percentage point.
+    """
+    wave_values = sorted(
+        float(record["wave_height"])
+        for record in records.values()
+        if record.get("wave_height") is not None
+    )
+    sea_level_values = sorted(
+        float(record["sea_level_height_msl"])
+        for record in records.values()
+        if record.get("sea_level_height_msl") is not None
+    )
     temporary_path = archive_path.with_suffix(archive_path.suffix + ".tmp")
+    fieldnames = (
+        "time",
+        "wave_height",
+        "sea_level_height_msl",
+        "wave_height_percentile",
+        "sea_level_height_msl_percentile",
+    )
     with temporary_path.open("w", newline="", encoding="utf-8") as archive:
-        writer = csv.DictWriter(archive, fieldnames=("time", "wave_height", "sea_level_height_msl"))
+        writer = csv.DictWriter(archive, fieldnames=fieldnames)
         writer.writeheader()
         for timestamp in sorted(records):
-            writer.writerow(records[timestamp])
+            record = records[timestamp]
+            wave = _historical_float(record.get("wave_height"))
+            sea_level = _historical_float(record.get("sea_level_height_msl"))
+            wave_percentile = (
+                round(100.0 * bisect_right(wave_values, wave) / len(wave_values), 1)
+                if wave is not None and wave_values else None
+            )
+            sea_level_percentile = (
+                round(100.0 * bisect_right(sea_level_values, sea_level) / len(sea_level_values), 1)
+                if sea_level is not None and sea_level_values else None
+            )
+            writer.writerow({
+                "time": timestamp,
+                "wave_height": wave,
+                "sea_level_height_msl": sea_level,
+                "wave_height_percentile": f"{wave_percentile:.1f}" if wave_percentile is not None else "",
+                "sea_level_height_msl_percentile": f"{sea_level_percentile:.1f}" if sea_level_percentile is not None else "",
+            })
     temporary_path.replace(archive_path)
 
 
@@ -402,10 +442,12 @@ def update_marine_history(location: Location) -> list[dict[str, Any]]:
                 write_marine_history(archive_path, records)
             cursor = chunk_end + timedelta(days=1)
 
+    if ranges and not records:
+        raise RuntimeError("Open-Meteo returned no complete historical sea-level and wave values")
+    # Also rewrite when no new dates were fetched, so old archives gain the
+    # derived percentile columns and their ranks stay current as history grows.
+    write_marine_history(archive_path, records)
     if ranges:
-        if not records:
-            raise RuntimeError("Open-Meteo returned no complete historical sea-level and wave values")
-        write_marine_history(archive_path, records)
         print(f"Saved {len(records):,} hourly records to {archive_path}.")
     return [records[timestamp] for timestamp in sorted(records)]
 
