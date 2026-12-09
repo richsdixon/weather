@@ -70,6 +70,7 @@
     <select id="forecast-model" aria-label="Forecast model">
       <option value="ecmwf_ifs025">ECMWF IFS</option>
       <option value="ecmwf_aifs025_ensemble">ECMWF AIFS</option>
+      <option value="ncep_gefs05">GFS Ensemble 0.5°</option>
     </select>
   </div>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
@@ -80,7 +81,8 @@
   const ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble";
   const MODELS = {
     ecmwf_ifs025: {label: "ECMWF IFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json"},
-    ecmwf_aifs025_ensemble: {label: "ECMWF AIFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_aifs025_ensemble/static/meta.json"}
+    ecmwf_aifs025_ensemble: {label: "ECMWF AIFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_aifs025_ensemble/static/meta.json"},
+    ncep_gefs05: {label: "GFS Ensemble 0.5°", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ncep_gefs05/static/meta.json"}
   };
   const VARIABLES = ["temperature_2m", "snowfall", "temperature_850hPa",
     "geopotential_height_500hPa", "geopotential_height_1000hPa"];
