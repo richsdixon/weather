@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import base64
+import math
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -944,17 +945,37 @@ def main(location: Location) -> None:
         plot_bgcolor="rgba(0,0,0,0)",
     )
     if location.include_marine:
+        marine_axis_values = [
+            value
+            for value in [*sea_level_values, *total_water_level_values]
+            if value is not None and math.isfinite(value)
+        ]
+        marine_axis_min = min(0.0, math.floor(min(marine_axis_values)) - 0.2) if marine_axis_values else 0.0
+        marine_axis_max = max(4.2, max(marine_axis_values) + 0.2) if marine_axis_values else 4.2
         fig.update_layout(
             yaxis2={
                 "title": "Sea Height + Waves (m)",
                 "overlaying": "y",
                 "side": "right",
+                "range": [marine_axis_min, marine_axis_max],
                 "tick0": 0,
                 "dtick": 1,
                 "showgrid": False,
                 "zeroline": False,
             }
         )
+        for threshold in (3.5, 4.0):
+            fig.add_shape(
+                type="line",
+                xref="paper",
+                x0=0,
+                x1=1,
+                yref="y2",
+                y0=threshold,
+                y1=threshold,
+                line={"color": "#d7191c", "width": 1, "dash": "dash"},
+                layer="above",
+            )
 
     disclaimer = (
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
