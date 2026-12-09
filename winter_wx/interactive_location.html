@@ -68,8 +68,8 @@
     <strong id="run-title"></strong>
     <label for="forecast-model">Forecast model</label>
     <select id="forecast-model" aria-label="Forecast model">
-      <option value="ecmwf_ifs025">ECMWF</option>
-      <option value="gfs025">GFS</option>
+      <option value="ecmwf_ifs025">ECMWF IFS</option>
+      <option value="ecmwf_aifs025_ensemble">ECMWF AIFS</option>
     </select>
   </div>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
@@ -79,12 +79,11 @@
 (() => {
   const ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble";
   const MODELS = {
-    ecmwf_ifs025: {label: "ECMWF", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json"},
-    gfs025: {label: "GFS", days: 10, metadata: "https://ensemble-api.open-meteo.com/data/ncep_gefs025/static/meta.json"}
+    ecmwf_ifs025: {label: "ECMWF IFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json"},
+    ecmwf_aifs025_ensemble: {label: "ECMWF AIFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_aifs025_ensemble/static/meta.json"}
   };
   const VARIABLES = ["temperature_2m", "snowfall", "temperature_850hPa",
     "geopotential_height_500hPa", "geopotential_height_1000hPa"];
-  const MEMBER_COLUMNS = ["control", ...Array.from({length: 50}, (_, i) => `member_${String(i + 1).padStart(2, "0")}`)];
   const COLOR_LOW_TO_HIGH = ["#489F46", "#8FBF49", "#E0E3E6", "#37C3EE", "#0E86C8"];
   const PANELS = [
     {title: "T2m (°C)", variable: "temperature_2m", cuts: [0, 5, 10, 15]},
