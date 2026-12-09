@@ -283,6 +283,9 @@
         hoverformat: "%a %d %b %HZ", range: [x[0], x[x.length - 1]]};
     });
     const jobTime = new Date().toISOString().replace("T", " ").slice(0, 16) + "Z";
+    layout.annotations.push({x: 0.01, y: 1.045, xref: "paper", yref: "paper", xanchor: "left", yanchor: "top",
+      text: `<b>${locationLabel(place)} — ${MODELS[modelId].label} Forecast Initialised ${formatTime(initTime)}</b>`,
+      showarrow: false, font: {family: "Figtree, sans-serif", size: 13, color: "#222"}});
     layout.annotations.push({x: 0.99, y: 1.045, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top", text: `Chart requested ${jobTime}`, showarrow: false, font: {family: "Figtree, sans-serif", size: 11}});
     runTitle.textContent = `${locationLabel(place)} — ${MODELS[modelId].label} Forecast Initialised ${formatTime(initTime)}`;
     runToolbar.hidden = false;
