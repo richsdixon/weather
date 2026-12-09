@@ -550,6 +550,20 @@ def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
 
 
+COMPASS_POINTS_16 = (
+    "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+    "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+)
+
+
+def compass_point_16(degrees: float | None) -> str:
+    """Round a wind-from bearing to the nearest of 16 compass points."""
+    if degrees is None or not math.isfinite(float(degrees)):
+        return "Unavailable"
+    index = int(math.floor(((float(degrees) % 360.0) + 11.25) / 22.5)) % 16
+    return COMPASS_POINTS_16[index]
+
+
 def format_coordinates(latitude: float | None, longitude: float | None) -> str:
     if latitude is None or longitude is None:
         return "not returned by API"
@@ -844,7 +858,7 @@ def main(location: Location) -> None:
             run_wave_heights = wave_height_values[run_start:run_end + 1]
             run_directions = marine_wind_directions[run_start:run_end + 1]
             run_customdata = [
-                [direction, wave, total]
+                [compass_point_16(direction), wave, total]
                 for direction, wave, total in zip(run_directions, run_wave_heights, run_total_levels)
             ]
             fig.add_trace(
@@ -863,7 +877,7 @@ def main(location: Location) -> None:
                         "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m"
                         "<br>Wave height: %{customdata[1]:.2f} m"
                         "<br>Sea + wave: %{customdata[2]:.2f} m"
-                        "<br>Wind from: %{customdata[0]:.0f}°"
+                        "<br>Wind from: %{customdata[0]}"
                         "<extra></extra>"
                     ),
                 )
