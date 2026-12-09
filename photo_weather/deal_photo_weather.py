@@ -530,21 +530,6 @@ def historical_percentile(
     return values[lower] + fraction * (values[upper] - values[lower]), len(values)
 
 
-def historical_967th_percentile(records: list[dict[str, Any]]) -> tuple[float | None, int]:
-    """Return the linearly interpolated 96.7th percentile of sea level plus wave height."""
-    values = sorted(
-        record["sea_level_height_msl"] + record["wave_height"]
-        for record in records
-        if record.get("sea_level_height_msl") is not None and record.get("wave_height") is not None
-    )
-    if not values:
-        return None, 0
-    rank = (len(values) - 1) * 0.967
-    lower = int(rank)
-    upper = min(lower + 1, len(values) - 1)
-    fraction = rank - lower
-    return values[lower] + fraction * (values[upper] - values[lower]), len(values)
-
 
 def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
@@ -554,6 +539,7 @@ COMPASS_POINTS_16 = (
     "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
 )
+EASTERLY_COMPASS_POINTS = frozenset({"NE", "ENE", "E", "ESE", "SE"})
 
 
 def compass_point_16(degrees: float | None) -> str:
@@ -685,10 +671,8 @@ def main(location: Location) -> None:
                 marine_wind_directions = [directions_by_time.get(timestamp) for timestamp in parse_times(marine_times)]
             except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
                 marine_wind_directions = [None] * len(marine_times)
-                notes.append(f"Wind direction: unavailable; sea + wave line will remain dark ({exc})")
+                notes.append(f"Wind direction: unavailable; sea + wave line will remain normal width ({exc})")
 
-    marine_history_p967: float | None = None
-    marine_history_count = 0
     sea_level_p98: float | None = None
     sea_level_history_count = 0
     wave_height_p90: float | None = None
@@ -698,7 +682,6 @@ def main(location: Location) -> None:
     if location.include_marine:
         try:
             marine_history = update_marine_history(location)
-            marine_history_p967, marine_history_count = historical_967th_percentile(marine_history)
             sea_level_p98, sea_level_history_count = historical_percentile(
                 marine_history, "sea_level_height_msl", 0.98
             )
@@ -708,7 +691,7 @@ def main(location: Location) -> None:
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
-            if marine_history_p967 is None or sea_level_p98 is None or wave_height_p90 is None:
+            if sea_level_p98 is None or wave_height_p90 is None:
                 notes.append("Historical marine percentiles unavailable: no complete component values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
             notes.append(f"Historical sea + wave percentile unavailable ({exc})")
@@ -824,9 +807,8 @@ def main(location: Location) -> None:
             )
             run_start = run_end
 
-        # The sea-level line turns red independently when sea level exceeds its
-        # own historical 90th percentile. The 96.7th-percentile combined-value
-        # rule continues to control line width.
+        # The sea-level line turns red above its own historical 98th percentile
+        # and gets thicker when wind direction rounds to an easterly compass point.
         sea_segment_styles: list[tuple[str, bool] | None] = []
         for index in range(len(marine_timeline) - 1):
             sea_points = sea_level_values[index:index + 2]
@@ -837,10 +819,12 @@ def main(location: Location) -> None:
             sea_is_top_2pct = sea_level_p98 is not None and any(
                 value > sea_level_p98 for value in sea_points
             )
-            total_is_extreme = marine_history_p967 is not None and any(
-                value > marine_history_p967 for value in total_points
+            segment_directions = marine_wind_directions[index:index + 2]
+            is_easterly = any(
+                compass_point_16(direction) in EASTERLY_COMPASS_POINTS
+                for direction in segment_directions
             )
-            sea_segment_styles.append(("#d7191c" if sea_is_top_2pct else "#111111", total_is_extreme))
+            sea_segment_styles.append(("#d7191c" if sea_is_top_2pct else "#111111", is_easterly))
 
         run_start = 0
         while run_start < len(sea_segment_styles):
@@ -848,7 +832,7 @@ def main(location: Location) -> None:
             if style is None:
                 run_start += 1
                 continue
-            color, total_is_extreme = style
+            color, is_easterly = style
             run_end = run_start + 1
             while run_end < len(sea_segment_styles) and sea_segment_styles[run_end] == style:
                 run_end += 1
@@ -870,7 +854,7 @@ def main(location: Location) -> None:
                     name="Sea-level component",
                     legendgroup=marine_group,
                     yaxis="y2",
-                    line={"color": color, "width": 5.0 if total_is_extreme else 2.5},
+                    line={"color": color, "width": 5.0 if is_easterly else 2.5},
                     connectgaps=False,
                     showlegend=False,
                     hovertemplate=(
@@ -1010,12 +994,9 @@ def main(location: Location) -> None:
                 f"The thresholds use {sea_level_history_count:,} sea-level and {wave_height_history_count:,} wave values "
                 f"from {marine_history_start} to {marine_history_end}."
             )
-        if marine_history_p967 is not None:
-            disclaimer += (
-                f" The line is thicker above the historical 96.7th percentile ({marine_history_p967:.2f} m), "
-                f"calculated from {marine_history_count:,} hourly sea + wave values "
-                f"from {marine_history_start} to {marine_history_end}."
-            )
+        disclaimer += (
+            " The sea-level line is thicker when 10 m wind rounds to NE, ENE, E, ESE, or SE."
+        )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
     ) + "."
