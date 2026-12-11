@@ -74,7 +74,7 @@
     </select>
   </div>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
-  <p class="note">Forecast data are requested only after you select a location and load its chart. Location search uses Open-Meteo geocoding.</p>
+  <p class="note">Forecast data are requested only after you select a location and load its chart. Wind sectors use meteorological direction: East 45–135°, North 315–45°, South 135–225°, and West 225–315°; calm is below 4 mph. Snow depth is shown in centimetres of lying snow.</p>
 </main>
 <script>
 (() => {
@@ -84,14 +84,16 @@
     ecmwf_aifs025_ensemble: {label: "ECMWF AIFS", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ecmwf_aifs025_ensemble/static/meta.json"},
     ncep_gefs05: {label: "GFS Ensemble 0.5°", days: 15, metadata: "https://ensemble-api.open-meteo.com/data/ncep_gefs05/static/meta.json"}
   };
-  const VARIABLES = ["temperature_2m", "snowfall", "temperature_850hPa",
-    "geopotential_height_500hPa", "geopotential_height_1000hPa"];
+  const VARIABLES = ["temperature_2m", "snow_depth", "wind_speed_10m", "wind_direction_10m",
+    "temperature_850hPa", "geopotential_height_500hPa", "geopotential_height_1000hPa"];
   const COLOR_LOW_TO_HIGH = ["#489F46", "#8FBF49", "#E0E3E6", "#37C3EE", "#0E86C8"];
+  const WIND_COLORS = ["#0E86C8", "#37C3EE", "#E0E3E6", "#8FBF49", "#489F46"];
   const PANELS = [
     {title: "T2m (°C)", variable: "temperature_2m", cuts: [0, 5, 10, 15]},
     {title: "T850 (°C)", variable: "temperature_850hPa", cuts: [-10, -5, 0, 5]},
     {title: "Thickness (dam)", variable: "thickness_dam", cuts: [522, 528, 534, 540]},
-    {title: "Snowfall (cm/h)", variable: "snowfall", cuts: [0, 0.5, 1, 2.5]}
+    {title: "Snow depth (cm)", variable: "snow_depth", cuts: [0, 2.5, 5, 10], labels: ["0", "0–2.5", "2.5–5", "5–10", ">10"]},
+    {title: "Wind direction", variable: "wind_direction", labels: ["East", "North", "Calm", "South", "West"], colors: WIND_COLORS}
   ];
   let selectedLocation = null;
   let searchTimer = null;
@@ -208,6 +210,36 @@
       return total ? bins.map(value => value * 100 / total) : null;
     });
   }
+  function snowDepthColumns(hourly) {
+    const metres = dataColumns(hourly, "snow_depth");
+    return Object.fromEntries(Object.entries(metres).map(([member, values]) => [member,
+      values.map(value => value == null ? null : Number(value) * 100)]));
+  }
+  function getWindBins(hourly, count) {
+    const speed = dataColumns(hourly, "wind_speed_10m");
+    const direction = dataColumns(hourly, "wind_direction_10m");
+    const members = ensembleMembers(speed).filter(member => Array.isArray(direction[member]));
+    if (!members.length) return Array(count).fill(null);
+    const calmThresholdKmh = 4 * 1.609344;
+    return Array.from({length: count}, (_, timeIndex) => {
+      const bins = [0, 0, 0, 0, 0];
+      for (const member of members) {
+        const speedValue = speed[member][timeIndex];
+        const directionValue = direction[member][timeIndex];
+        if (speedValue == null || directionValue == null) continue;
+        const speedKmh = Number(speedValue);
+        const degrees = ((Number(directionValue) % 360) + 360) % 360;
+        if (!Number.isFinite(speedKmh) || !Number.isFinite(degrees)) continue;
+        if (speedKmh < calmThresholdKmh) bins[2] += 1;
+        else if (degrees >= 45 && degrees < 135) bins[0] += 1;
+        else if (degrees >= 315 || degrees < 45) bins[1] += 1;
+        else if (degrees >= 135 && degrees < 225) bins[3] += 1;
+        else bins[4] += 1;
+      }
+      const total = bins.reduce((sum, value) => sum + value, 0);
+      return total ? bins.map(value => value * 100 / total) : null;
+    });
+  }
   function formatTime(value) {
     const date = new Date(value);
     return new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "2-digit", month: "short", hour: "2-digit", hourCycle: "h23", timeZone: "UTC"}).format(date).replace(",", "") + "Z";
@@ -241,20 +273,26 @@
       cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
 
+    const panelGap = 0.015;
+    const panelHeight = (0.96 - panelGap * (PANELS.length - 1)) / PANELS.length;
     PANELS.forEach((panel, panelIndex) => {
-      const columns = panel.variable === "thickness_dam" ? thickness : dataColumns(hourly, panel.variable);
-      const allBins = getBins(columns, panel.cuts, times.length);
-      const labels = binLabels(panel.cuts);
+      const columns = panel.variable === "thickness_dam" ? thickness
+        : panel.variable === "snow_depth" ? snowDepthColumns(hourly)
+        : panel.variable === "wind_direction" ? null : dataColumns(hourly, panel.variable);
+      const allBins = panel.variable === "wind_direction" ? getWindBins(hourly, times.length)
+        : getBins(columns, panel.cuts, times.length);
+      const labels = panel.labels || binLabels(panel.cuts);
       const hasData = indexes.some(i => allBins[i] !== null);
       if (!hasData) {
-        const yCenter = 0.86 - panelIndex * 0.245;
+        const panelTop = 0.98 - panelIndex * (panelHeight + panelGap);
+        const yCenter = panelTop - panelHeight / 2;
         annotations.push({x: 0.5, y: yCenter, xref: "paper", yref: "paper", xanchor: "center", yanchor: "middle",
           text: `${panel.title} is not available from the ${MODELS[modelId].label} ensemble API`,
           showarrow: false, font: {family: "Figtree, sans-serif", size: 14, color: "#555"}});
       }
-      const isSnow = panel.variable === "snowfall";
-      const colors = isSnow ? COLOR_LOW_TO_HIGH : [...COLOR_LOW_TO_HIGH].reverse();
-      const stackOrder = isSnow ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4];
+      const isSnowDepth = panel.variable === "snow_depth";
+      const colors = panel.colors || (isSnowDepth ? COLOR_LOW_TO_HIGH : [...COLOR_LOW_TO_HIGH].reverse());
+      const stackOrder = isSnowDepth ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4];
       for (const bin of hasData ? stackOrder : []) {
         traces.push({x, y: indexes.map(i => allBins[i] === null ? null : allBins[i][bin]), type: "scatter", mode: "lines",
           line: {color: colors[bin], width: 0.4}, fillcolor: colors[bin], stackgroup: `panel-${panelIndex}`,
@@ -262,22 +300,23 @@
           hovertemplate: `${labels[bin]}  %{y:.0f}%<extra></extra>`, xaxis: panelIndex ? `x${panelIndex + 1}` : "x",
           yaxis: panelIndex ? `y${panelIndex + 1}` : "y", connectgaps: false});
       }
-      const yDomainTop = 1 - panelIndex * 0.248;
+      const yDomainTop = 0.98 - panelIndex * (panelHeight + panelGap);
       annotations.push({x: 0.995, y: yDomainTop - 0.005, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top",
         text: `<b>${panel.title}</b>&nbsp;&nbsp;` + labels.map((label, i) => `<span style="color:${colors[i]}">■</span> ${label}`).join("&nbsp;"),
         showarrow: false, bgcolor: "rgba(255,255,255,.78)", bordercolor: "black", borderwidth: 1, borderpad: 4,
         font: {family: "Figtree, sans-serif", size: 12, color: "#111"}});
     });
     const layout = {
-      height: 1050, margin: {l: 75, r: 24, t: 48, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
+      height: 1120, margin: {l: 75, r: 24, t: 48, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
       font: {family: "Figtree, sans-serif", size: 12}, hovermode: "x unified",
       hoverlabel: {font: {family: "Figtree, sans-serif", size: 11}, namelength: -1},
-      grid: {rows: 4, columns: 1, pattern: "independent"}, annotations, shapes,
+      grid: {rows: PANELS.length, columns: 1, pattern: "independent"}, annotations, shapes,
       showlegend: false
     };
     PANELS.forEach((_, i) => {
       const axis = i ? `yaxis${i + 1}` : "yaxis";
-      layout[axis] = {domain: [1 - (i + 1) * 0.245, 1 - i * 0.245 - 0.025], range: [0, 100], dtick: 20, title: {text: "Ensemble (%)"}, gridcolor: "#ddd"};
+      const panelTop = 0.98 - i * (panelHeight + panelGap);
+      layout[axis] = {domain: [panelTop - panelHeight, panelTop], range: [0, 100], dtick: 20, title: {text: "Ensemble (%)"}, gridcolor: "#ddd"};
       const xaxis = i ? `xaxis${i + 1}` : "xaxis";
       layout[xaxis] = {anchor: i ? `y${i + 1}` : "y", matches: i ? "x" : undefined,
         showticklabels: i === PANELS.length - 1, tickmode: "array", tickvals, ticktext,
