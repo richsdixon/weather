@@ -15,7 +15,7 @@ import csv
 import base64
 import math
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
@@ -56,15 +56,14 @@ LOCATIONS = {
         output_file=Path("knutsford_photo_weather.html"),
     ),
 }
-FORECAST_DAYS = 5
-FORECAST_HORIZON_HOURS: int | None = None
+FORECAST_DAYS = 8
+FORECAST_HORIZON_HOURS = 168
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
 TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf"
 
-# Main event conditions use ECMWF IFS native 9 km Europe; that run does not
-# populate cloud-layer members, so Golden Hour uses the global IFS ensemble.
-ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
-ENSEMBLE_DISPLAY_NAME = "ECMWF IFS ensemble"
+# Use the global ensemble for every location so all chart variables reach T+168.
+ENSEMBLE_MODEL = "ecmwf_ifs025"
+ENSEMBLE_DISPLAY_NAME = "ECMWF IFS 0.25 ensemble"
 GOLDEN_HOUR_MODEL = "ecmwf_ifs025"
 GOLDEN_HOUR_CLOUDS = ("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")
 
@@ -92,7 +91,7 @@ TIMEOUT_SECONDS = 30
 HISTORICAL_START_DATE = "2022-11-23"
 MARINE_HISTORY_ARCHIVE = Path(__file__).resolve().parent / "marine_history.csv"
 MARINE_HISTORY_MODELS = "ecmwf_wam,ecmwf_wam025,best_match,meteofrance_currents"
-ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs_europe_ensemble/latest.json"
+ENSEMBLE_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs025/latest.json"
 GOLDEN_HOUR_RUN_URL = "https://ensemble-api.open-meteo.com/data_run/ecmwf_ifs025/latest.json"
 
 
@@ -514,29 +513,10 @@ def update_marine_history(location: Location) -> list[dict[str, Any]]:
     return [records[timestamp] for timestamp in sorted(records)]
 
 
-def historical_percentile(
-    records: list[dict[str, Any]], field: str, percentile: float
-) -> tuple[float | None, int]:
-    """Return a linearly interpolated percentile for one historical component."""
-    values = sorted(
-        float(record[field])
-        for record in records
-        if record.get(field) is not None
-    )
-    if not values:
-        return None, 0
-    rank = (len(values) - 1) * percentile
-    lower = int(rank)
-    upper = min(lower + 1, len(values) - 1)
-    fraction = rank - lower
-    return values[lower] + fraction * (values[upper] - values[lower]), len(values)
-
-
-
-def historical_joint_sea_wave_percentile(
+def historical_sea_wave_sum_percentile(
     records: list[dict[str, Any]], percentile: float
 ) -> tuple[float | None, int]:
-    """Return a linearly interpolated percentile of historical sea level + waves."""
+    """Return a percentile of the historical sea-level-plus-wave sums."""
     values = sorted(
         float(record["sea_level_height_msl"]) + float(record["wave_height"])
         for record in records
@@ -628,7 +608,7 @@ def main(location: Location) -> None:
     }
     has_data = False
 
-    # Variables absent from the native ECMWF product are skipped with a visible note.
+    # Variables absent from the selected ECMWF product are skipped with a visible note.
     definitions = [
         ("wind_gusts_10m", "Wind", lambda v: v > LIMITS.wind_gust_mph),
         ("visibility", "Mist/Fog", lambda v: v < LIMITS.fog_visibility_m),
@@ -693,25 +673,20 @@ def main(location: Location) -> None:
                 marine_wind_directions = [None] * len(marine_times)
                 notes.append(f"Wind direction: unavailable; sea + wave line will remain normal width ({exc})")
 
-    sea_level_p98: float | None = None
-    sea_level_history_count = 0
-    joint_sea_wave_p98: float | None = None
-    joint_history_count = 0
+    sea_wave_sum_p98: float | None = None
+    sea_wave_sum_history_count = 0
     marine_history_start: str | None = None
     marine_history_end: str | None = None
     if location.include_marine:
         try:
             marine_history = update_marine_history(location)
-            sea_level_p98, sea_level_history_count = historical_percentile(
-                marine_history, "sea_level_height_msl", 0.98
-            )
-            joint_sea_wave_p98, joint_history_count = historical_joint_sea_wave_percentile(
+            sea_wave_sum_p98, sea_wave_sum_history_count = historical_sea_wave_sum_percentile(
                 marine_history, 0.98
             )
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
-            if sea_level_p98 is None or joint_sea_wave_p98 is None:
+            if sea_wave_sum_p98 is None:
                 notes.append("Historical marine percentiles unavailable: no complete component values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
             notes.append(f"Historical sea + wave percentile unavailable ({exc})")
@@ -758,11 +733,11 @@ def main(location: Location) -> None:
             if not valid:
                 wave_segment_styles.append(None)
                 continue
-            joint_is_top_2pct = joint_sea_wave_p98 is not None and any(
-                value > joint_sea_wave_p98 for value in total_points
+            sum_is_top_2pct = sea_wave_sum_p98 is not None and any(
+                value > sea_wave_sum_p98 for value in total_points
             )
             wave_segment_styles.append(
-                "rgba(215,25,28,0.50)" if joint_is_top_2pct else "rgba(128,128,128,0.50)"
+                "rgba(215,25,28,0.50)" if sum_is_top_2pct else "rgba(128,128,128,0.50)"
             )
 
         run_start = 0
@@ -832,8 +807,8 @@ def main(location: Location) -> None:
     if marine_timeline and total_water_level_values:
         marine_group = "Total water level"
 
-        # The sea-level line turns red above its own historical 98th percentile
-        # and gets thicker when wind direction rounds to an easterly compass point.
+        # The sea-level line is blue for NE-through-SE winds, black otherwise,
+        # and gets thicker during those easterly segments.
         sea_segment_styles: list[tuple[str, bool] | None] = []
         for index in range(len(marine_timeline) - 1):
             sea_points = sea_level_values[index:index + 2]
@@ -841,15 +816,12 @@ def main(location: Location) -> None:
             if len(sea_points) < 2 or len(total_points) < 2 or any(value is None for value in sea_points + total_points):
                 sea_segment_styles.append(None)
                 continue
-            sea_is_top_2pct = sea_level_p98 is not None and any(
-                value > sea_level_p98 for value in sea_points
-            )
             segment_directions = marine_wind_directions[index:index + 2]
             is_easterly = any(
                 compass_point_16(direction) in EASTERLY_COMPASS_POINTS
                 for direction in segment_directions
             )
-            line_color = "#d7191c" if sea_is_top_2pct else "#1565c0" if is_easterly else "#111111"
+            line_color = "#1565c0" if is_easterly else "#111111"
             sea_segment_styles.append((line_color, is_easterly))
 
         run_start = 0
@@ -896,11 +868,10 @@ def main(location: Location) -> None:
 
     generated_at = datetime.now(ZoneInfo(location.timezone))
     visible_end = forecast_timeline[-1]
-    if FORECAST_HORIZON_HOURS is not None:
-        horizon_end = (
-            datetime.now(timezone.utc) + timedelta(hours=FORECAST_HORIZON_HOURS)
-        ).astimezone(ZoneInfo(location.timezone)).replace(tzinfo=None)
-        visible_end = min(visible_end, horizon_end)
+    horizon_end = (
+        datetime.now(timezone.utc) + timedelta(hours=FORECAST_HORIZON_HOURS)
+    ).astimezone(ZoneInfo(location.timezone)).replace(tzinfo=None)
+    visible_end = min(visible_end, horizon_end)
 
     tick_start = forecast_timeline[0].replace(minute=0, second=0, microsecond=0)
     tick_start += timedelta(hours=(-tick_start.hour) % 6)
@@ -1010,7 +981,7 @@ def main(location: Location) -> None:
 
     disclaimer = (
         "Atmospheric bars show the percentage of returned ECMWF ensemble members meeting each hourly threshold. "
-        "The native IFS ensemble may not provide every variable; unavailable series are omitted. "
+        "The selected IFS ensemble may not provide every variable; unavailable series are omitted. "
         "Ground frost uses 2 m air temperature as a proxy. "
         f"Golden Hour bars show the percentage of global ECMWF IFS 0.25 ensemble members with low cloud "
         f"<{LIMITS.golden_low_cloud_max_pct:g}% and both mid and high cloud between "
@@ -1020,11 +991,11 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         disclaimer += " The Deal marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
-        if sea_level_p98 is not None and joint_sea_wave_p98 is not None:
+        if sea_wave_sum_p98 is not None:
             disclaimer += (
-                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m), blue for easterly wind, and black otherwise. "
-                f"The 50%-transparent wave fill is red when the joint sea + wave value exceeds its historical 98th percentile ({joint_sea_wave_p98:.2f} m) and grey otherwise. "
-                f"The thresholds use {sea_level_history_count:,} sea-level values and {joint_history_count:,} joint sea + wave values "
+                f" The sea-level line is blue for wind from NE through SE, and black otherwise. "
+                f"The 50%-transparent wave fill is red when the sea-level-plus-wave sum exceeds its historical 98th percentile ({sea_wave_sum_p98:.2f} m), and grey otherwise. "
+                f"The sum threshold uses {sea_wave_sum_history_count:,} historical sea-level-plus-wave sums "
                 f"from {marine_history_start} to {marine_history_end}."
             )
         disclaimer += (
@@ -1040,12 +1011,10 @@ def main(location: Location) -> None:
     for model_name in (ENSEMBLE_DISPLAY_NAME, "ECMWF IFS 0.25 Golden Hour ensemble"):
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
-    if FORECAST_HORIZON_HOURS is not None:
-        disclaimer += (
-            " This 168-hour Deal chart uses the global ECMWF IFS 0.25° ensemble (about 25 km) "
-            "for atmospheric and Golden Hour probabilities; the native 9 km Europe ensemble "
-            "did not return member values through the full 168-hour horizon in the live API check."
-        )
+    disclaimer += (
+        " These charts show the forecast through 168 hours using the global ECMWF IFS 0.25° "
+        "ensemble (about 25 km) for atmospheric and Golden Hour probabilities."
+    )
     if location.include_marine:
         initialization_blurb += " Marine API best-match initialization time: not reported by the API."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
@@ -1059,7 +1028,7 @@ def main(location: Location) -> None:
         legend_items += (
             '<button class="legend-item" type="button" data-group="Total water level" '
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-            '<span>Sea p98 red · E wind blue · joint p98 red fill</span></button>'
+            '<span>Sea level (blue for NE–SE wind) · sea + wave sum &gt;98th percentile</span></button>'
         )
     legend_class = "chart-legend chart-legend-deal" if location.include_marine else "chart-legend"
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
@@ -1111,24 +1080,5 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate a photographic weather forecast chart.")
     parser.add_argument("--location", choices=LOCATIONS, default="deal")
-    parser.add_argument(
-        "--deal-168h", action="store_true",
-        help="Generate the separate Deal chart through 168 hours using the ECMWF IFS 0.25° ensemble",
-    )
     args = parser.parse_args()
-    if args.deal_168h:
-        if args.location != "deal":
-            parser.error("--deal-168h is only available for Deal")
-        FORECAST_DAYS = 8
-        FORECAST_HORIZON_HOURS = 168
-        ENSEMBLE_MODEL = "ecmwf_ifs025"
-        ENSEMBLE_DISPLAY_NAME = "ECMWF IFS 0.25 ensemble"
-        ENSEMBLE_RUN_URL = GOLDEN_HOUR_RUN_URL
-        location = replace(
-            LOCATIONS["deal"],
-            title="Deal Photographic Weather — 168h",
-            output_file=Path("deal_photo_weather_168.html"),
-        )
-        main(location)
-    else:
-        main(LOCATIONS[args.location])
+    main(LOCATIONS[args.location])

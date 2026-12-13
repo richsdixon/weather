@@ -24,12 +24,11 @@ PROJECT_DIR = Path(__file__).resolve().parent
 STATE_FILE = PROJECT_DIR / ".last_forecast_signature.json"
 CHARTS = (
     "deal_photo_weather.html",
-    "deal_photo_weather_168.html",
     "central_london_photo_weather.html",
     "knutsford_photo_weather.html",
 )
 MODELS = {
-    "ECMWF IFS ensemble": ENSEMBLE_RUN_URL,
+    "ECMWF IFS 0.25 ensemble": ENSEMBLE_RUN_URL,
     "ECMWF IFS 0.25 Golden Hour ensemble": GOLDEN_HOUR_RUN_URL,
 }
 
@@ -102,9 +101,6 @@ def update_charts(signature: dict[str, object]) -> None:
     for location in LOCATIONS:
         print(f"Generating {location} chart...", flush=True)
         run([sys.executable, "deal_photo_weather.py", "--location", location])
-
-    print("Generating Deal 168-hour chart...", flush=True)
-    run([sys.executable, "deal_photo_weather.py", "--deal-168h"])
 
     run(["git", "add", "--", *CHARTS])
     changed = run(["git", "diff", "--cached", "--quiet", "--", *CHARTS], check=False)
