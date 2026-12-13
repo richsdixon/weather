@@ -15,7 +15,7 @@ import csv
 import base64
 import math
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
@@ -57,12 +57,14 @@ LOCATIONS = {
     ),
 }
 FORECAST_DAYS = 5
+FORECAST_HORIZON_HOURS: int | None = None
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-SemiBold.ttf"
 TITLE_FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Figtree-Black.ttf"
 
 # Main event conditions use ECMWF IFS native 9 km Europe; that run does not
 # populate cloud-layer members, so Golden Hour uses the global IFS ensemble.
 ENSEMBLE_MODEL = "ecmwf_ifs_europe_ensemble"
+ENSEMBLE_DISPLAY_NAME = "ECMWF IFS ensemble"
 GOLDEN_HOUR_MODEL = "ecmwf_ifs025"
 GOLDEN_HOUR_CLOUDS = ("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")
 
@@ -582,7 +584,7 @@ def fetch_initialization_times() -> tuple[dict[str, datetime], list[str]]:
     errors: list[str] = []
     sources = [
         (
-            "ECMWF IFS ensemble",
+            ENSEMBLE_DISPLAY_NAME,
             ENSEMBLE_RUN_URL,
             "reference_time",
             False,
@@ -892,10 +894,18 @@ def main(location: Location) -> None:
             )
             run_start = run_end
 
+    generated_at = datetime.now(ZoneInfo(location.timezone))
+    visible_end = forecast_timeline[-1]
+    if FORECAST_HORIZON_HOURS is not None:
+        horizon_end = (
+            datetime.now(timezone.utc) + timedelta(hours=FORECAST_HORIZON_HOURS)
+        ).astimezone(ZoneInfo(location.timezone)).replace(tzinfo=None)
+        visible_end = min(visible_end, horizon_end)
+
     tick_start = forecast_timeline[0].replace(minute=0, second=0, microsecond=0)
     tick_start += timedelta(hours=(-tick_start.hour) % 6)
     x_tick_times = []
-    while tick_start <= forecast_timeline[-1]:
+    while tick_start <= visible_end:
         x_tick_times.append(tick_start)
         tick_start += timedelta(hours=6)
     weekday_short = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
@@ -903,7 +913,6 @@ def main(location: Location) -> None:
         f"{weekday_short[timestamp.weekday()]} {timestamp.day:02d}/{timestamp.hour:02d}"
         for timestamp in x_tick_times
     ]
-    generated_at = datetime.now(ZoneInfo(location.timezone))
     # Begin at the latest local 6-hour boundary at or before now (00, 06, 12, 18).
     visible_start = generated_at.replace(
         hour=(generated_at.hour // 6) * 6,
@@ -925,7 +934,7 @@ def main(location: Location) -> None:
             "tickvals": x_tick_times,
             "ticktext": x_tick_labels,
             "tickangle": -90,
-            "range": [visible_start, forecast_timeline[-1]],
+            "range": [visible_start, visible_end],
             "automargin": True,
         },
         yaxis={
@@ -1028,9 +1037,15 @@ def main(location: Location) -> None:
         f"{model}: {value.strftime('%a %d %b %Y %H:%M')}"
         for model, value in initialization_times.items()
     ) + "."
-    for model_name in ("ECMWF IFS ensemble", "ECMWF IFS 0.25 Golden Hour ensemble"):
+    for model_name in (ENSEMBLE_DISPLAY_NAME, "ECMWF IFS 0.25 Golden Hour ensemble"):
         if model_name not in initialization_times:
             initialization_blurb += f" {model_name}: unavailable."
+    if FORECAST_HORIZON_HOURS is not None:
+        disclaimer += (
+            " This 168-hour Deal chart uses the global ECMWF IFS 0.25° ensemble (about 25 km) "
+            "for atmospheric and Golden Hour probabilities; the native 9 km Europe ensemble "
+            "did not return member values through the full 168-hour horizon in the live API check."
+        )
     if location.include_marine:
         initialization_blurb += " Marine API best-match initialization time: not reported by the API."
     footnotes = "<br>".join([location_blurb, disclaimer, *notes])
@@ -1096,5 +1111,24 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate a photographic weather forecast chart.")
     parser.add_argument("--location", choices=LOCATIONS, default="deal")
+    parser.add_argument(
+        "--deal-168h", action="store_true",
+        help="Generate the separate Deal chart through 168 hours using the ECMWF IFS 0.25° ensemble",
+    )
     args = parser.parse_args()
-    main(LOCATIONS[args.location])
+    if args.deal_168h:
+        if args.location != "deal":
+            parser.error("--deal-168h is only available for Deal")
+        FORECAST_DAYS = 8
+        FORECAST_HORIZON_HOURS = 168
+        ENSEMBLE_MODEL = "ecmwf_ifs025"
+        ENSEMBLE_DISPLAY_NAME = "ECMWF IFS 0.25 ensemble"
+        ENSEMBLE_RUN_URL = GOLDEN_HOUR_RUN_URL
+        location = replace(
+            LOCATIONS["deal"],
+            title="Deal Photographic Weather — 168h",
+            output_file=Path("deal_photo_weather_168.html"),
+        )
+        main(location)
+    else:
+        main(LOCATIONS[args.location])
