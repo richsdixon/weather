@@ -3,12 +3,14 @@ import os
 os.environ["TQDM_DISABLE"] = "1"
 
 import shutil
+import subprocess
 import logging
 from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import xarray as xr
+import cfgrib
 
 # Disable internal ECMWF / multiurl verbosity
 logging.getLogger("ecmwf.opendata").setLevel(logging.ERROR)
@@ -20,6 +22,7 @@ from ecmwf.opendata import Client
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 from matplotlib import colors
 from matplotlib.collections import LineCollection
 
@@ -38,7 +41,12 @@ PLOT_LAT_NORTH = CROP_LAT_NORTH
 PLOT_LAT_SOUTH = CROP_LAT_SOUTH
 PLOT_LON_WEST = CROP_LON_WEST
 PLOT_LON_EAST = CROP_LON_EAST
-font_name = "sans-serif"
+FIGTREE_REGULAR = Path("/home/richd/.local/share/fonts/Figtree-Regular.ttf")
+FIGTREE_SEMIBOLD = Path("/home/richd/.local/share/fonts/Figtree-SemiBold.ttf")
+font_manager.fontManager.addfont(str(FIGTREE_REGULAR))
+font_manager.fontManager.addfont(str(FIGTREE_SEMIBOLD))
+font_name = font_manager.FontProperties(fname=str(FIGTREE_REGULAR)).get_name()
+title_font = font_manager.FontProperties(fname=str(FIGTREE_SEMIBOLD))
 
 SOURCE_FILE = Path("pg.grib2")
 LSM_FILE = Path("lsm.grib2")
@@ -114,43 +122,87 @@ def make_scale(low, high, step, colour_map):
 
 def cleanup_temporary_files():
     """Remove partial downloaded steps and existing grib files."""
-    for p in Path(".").glob("step_*.tmp"):
-        try:
-            p.unlink()
-        except Exception:
-            pass
+    for pattern in ("step_*.tmp", "stretch_*.tmp"):
+        for p in Path(".").glob(pattern):
+            try:
+                p.unlink()
+            except Exception:
+                pass
     if SOURCE_FILE.exists():
         SOURCE_FILE.unlink()
     if LSM_FILE.exists():
         LSM_FILE.unlink()
 
+def publish_output():
+    """Commit and push the generated chart from the repository root."""
+    repo_root = Path(__file__).resolve().parent.parent
+    relative_output = OUTPUT_FILE.resolve().relative_to(repo_root)
+
+    subprocess.run(
+        ["git", "add", "--", str(relative_output)],
+        cwd=repo_root,
+        check=True
+    )
+    diff = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", str(relative_output)],
+        cwd=repo_root,
+        check=False
+    )
+    if diff.returncode == 1:
+        subprocess.run(
+            [
+                "git", "commit", "-m", "Update ECMWF gust forecast",
+                "--only", "--", str(relative_output)
+            ],
+            cwd=repo_root,
+            check=True
+        )
+    elif diff.returncode != 0:
+        raise subprocess.CalledProcessError(diff.returncode, diff.args)
+
+    subprocess.run(["git", "push"], cwd=repo_root, check=True)
+
 # --- 1. DATA RETRIEVAL WITH FALLBACK ---
+# Use the previously working Azure source and batch each compatible forecast
+# stretch into one retrieve call.
 client = Client(source="azure")
 
 def fetch_ensemble_run(date, time, label):
     """Attempt to download all forecast steps for a specific date and time."""
     print(f"Attempting download for {label} run (time={time}, date={date})...", flush=True)
 
-    def download_single_step(step):
-        temp_file = f"step_{step:03d}.tmp"
+    def download_forecast_stretch(stretch):
+        name, param, steps = stretch
+        temp_file = f"stretch_{name}_{param}.tmp"
         client.retrieve(
             date=date,
             time=time,
             stream="enfo",
             type="pf",
-            param="10fg",
-            step=step,
+            param=param,
+            step=steps,
             target=temp_file
         )
-        print(f"  [{label}] Downloaded step t+{step:02d}h from Azure", flush=True)
+        print(
+            f"  [{label}] Downloaded {param} steps t+{steps[0]:03d}h to "
+            f"t+{steps[-1]:03d}h from Azure",
+            flush=True
+        )
         return temp_file
 
-    steps = list(range(3, 93, 3))
+    # ECMWF's published gust intervals vary with lead time. The 10fg fields
+    # through T+90 are only 1-hour maxima at 3-hour output times; 10fg3 then
+    # provides 3-hour maxima through T+144, followed by 6-hour 10fg maxima.
+    forecast_stretches = [
+        ("t003_t090", "10fg", list(range(3, 91, 3))),
+        ("t093_t144", "10fg3", list(range(93, 145, 3))),
+        ("t150_t168", "10fg", list(range(150, 169, 6))),
+    ]
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        temp_files = list(executor.map(download_single_step, steps))
+    with ThreadPoolExecutor(max_workers=len(forecast_stretches)) as executor:
+        temp_files = list(executor.map(download_forecast_stretch, forecast_stretches))
 
-    print(f"Concatenating step files into {SOURCE_FILE}...", flush=True)
+    print(f"Concatenating forecast stretches into {SOURCE_FILE}...", flush=True)
     with open(SOURCE_FILE, "wb") as outfile:
         for temp_file in temp_files:
             if os.path.exists(temp_file):
@@ -202,11 +254,31 @@ print("Land-sea mask ready.", flush=True)
 
 # --- 3. DIRECT DATA PROCESSING ---
 print("Processing GRIB dataset with xarray...", flush=True)
-with xr.open_dataset(
-    SOURCE_FILE, engine="cfgrib", backend_kwargs={"indexpath": ""}
-) as ds:
-    cropped = crop_region(ds)
-    gust_max = cropped["fg10"].max(dim="step", keep_attrs=True).load()
+period_maxes = []
+for dataset in cfgrib.open_datasets(
+    SOURCE_FILE, backend_kwargs={"indexpath": ""}
+):
+    gust_variables = [
+        name for name in dataset.data_vars
+        if "fg10" in name.lower() or "10fg" in name.lower()
+    ]
+    if gust_variables:
+        cropped = crop_region(dataset)
+        for variable in gust_variables:
+            gust_period = cropped[variable]
+            if "step" in gust_period.dims:
+                gust_period = gust_period.max(dim="step", keep_attrs=True)
+            period_maxes.append(gust_period.load().rename("fg10"))
+    dataset.close()
+
+if not period_maxes:
+    raise ValueError("No 10 m gust fields found in the downloaded GRIB data.")
+
+# Each parameter/step group has a different interval encoding, so combine its
+# maximum first, then take the maximum across all available periods.
+gust_max = xr.concat(period_maxes, dim="forecast_period").max(
+    dim="forecast_period", keep_attrs=True
+).rename("fg10")
 
 gust_field, land_mask = xr.align(gust_max, land_mask, join="exact")
 landgust = (gust_field * land_mask).rename("landgust")
@@ -289,13 +361,18 @@ with plt.rc_context({"font.family": font_name, "font.size": 11}):
         ax.set_ylim(PLOT_LAT_SOUTH, PLOT_LAT_NORTH)
         ax.set_aspect("equal")
         ax.set_anchor("N")
-        ax.set_title(title, fontsize=13, pad=8)
+        ax.set_title(title, fontsize=13, pad=8, fontproperties=title_font)
         ax.set_xticks([])
         ax.set_yticks([])
 
     fig_probability.suptitle(
-        f"Next 90 Hours: ECMWF Ensemble Gusts | Forecast Time: {forecast_time}",
-        fontsize=16, y=0.98
+        f"Next 168 Hours: ECMWF Ensemble Gusts | Forecast Time: {forecast_time}",
+        fontsize=16, y=0.985, fontproperties=title_font
+    )
+    fig_probability.text(
+        0.5, 0.945,
+        "1-hour gust maxima sampled at 3-hourly outputs through T+90 (gaps)",
+        ha="center", fontsize=10
     )
 
     position = axes_probability[0, 1].get_position()
@@ -328,4 +405,6 @@ with plt.rc_context({"font.family": font_name, "font.size": 11}):
 # --- 5. CLEANUP TEMPORARY FILES ---
 print("Cleaning up temporary GRIB files...", flush=True)
 cleanup_temporary_files()
+print("Pushing generated chart to GitHub...", flush=True)
+publish_output()
 print("Processing complete.", flush=True)
