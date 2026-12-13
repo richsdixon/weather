@@ -1,5 +1,6 @@
 import os
 import json
+import base64
 # Silence tqdm progress bars and URL streaming globally
 os.environ["TQDM_DISABLE"] = "1"
 
@@ -51,8 +52,13 @@ title_font = font_manager.FontProperties(fname=str(FIGTREE_SEMIBOLD))
 
 SOURCE_FILE = Path("pg.grib2")
 LSM_FILE = Path("lsm.grib2")
+PERTURBED_FILES = []
+CONTROL_FILES = []
 OUTPUT_FILE = Path("gust_summary_2x2.png")
 RUN_STATE_FILE = Path(".last_ecmwf_gust_runs.json")
+INTERACTIVE_HTML = Path("gust_max_member.html")
+INTERACTIVE_MAP = Path("gust_max_member_map.png")
+MEMBER_PLOT_DIR = Path("gust_member_plots")
 
 # Probe only the final forecast step for each cycle. Client.latest uses HEAD
 # requests, so unchanged or incomplete cycles do not trigger forecast downloads.
@@ -85,7 +91,13 @@ for family, cycle_hour, marker_param, final_step in cycle_checks:
         continue
 
     run_id = available_run.strftime("%Y%m%d%H")
-    if run_id > run_state.get(family, ""):
+    last_run_id = run_state.get(family, "")
+    needs_interactive = (
+        family == "00_12"
+        and run_id == last_run_id
+        and run_state.get("interactive_00_12") != run_id
+    )
+    if run_id > last_run_id or needs_interactive:
         new_runs.append((available_run, family, run_id))
 
 if not new_runs:
@@ -154,12 +166,17 @@ def make_scale(low, high, step, colour_map):
 
 def cleanup_temporary_files():
     """Remove partial downloaded steps and existing grib files."""
-    for pattern in ("step_*.tmp", "stretch_*.tmp"):
+    for pattern in ("step_*.tmp",):
         for p in Path(".").glob(pattern):
             try:
                 p.unlink()
             except Exception:
                 pass
+    for p in (Path("archive") / "forecast_data").rglob("*.part"):
+        try:
+            p.unlink()
+        except Exception:
+            pass
     if SOURCE_FILE.exists():
         SOURCE_FILE.unlink()
     if LSM_FILE.exists():
@@ -169,14 +186,23 @@ def publish_output():
     """Commit and push the generated chart from the repository root."""
     repo_root = Path(__file__).resolve().parent.parent
     relative_output = OUTPUT_FILE.resolve().relative_to(repo_root)
+    publish_paths = [relative_output]
+    if run_family == "00_12":
+        script_dir = Path(__file__).resolve().parent
+        publish_paths.extend([
+            (script_dir / INTERACTIVE_HTML).relative_to(repo_root),
+            (script_dir / INTERACTIVE_MAP).relative_to(repo_root),
+            (script_dir / MEMBER_PLOT_DIR).relative_to(repo_root),
+        ])
+    publish_path_args = [str(path) for path in publish_paths]
 
     subprocess.run(
-        ["git", "add", "--", str(relative_output)],
+        ["git", "add", "--", *publish_path_args],
         cwd=repo_root,
         check=True
     )
     diff = subprocess.run(
-        ["git", "diff", "--cached", "--quiet", "--", str(relative_output)],
+        ["git", "diff", "--cached", "--quiet", "--", *publish_path_args],
         cwd=repo_root,
         check=False
     )
@@ -184,7 +210,7 @@ def publish_output():
         subprocess.run(
             [
                 "git", "commit", "-m", "Update ECMWF gust forecast",
-                "--only", "--", str(relative_output)
+                "--only", "--", *publish_path_args
             ],
             cwd=repo_root,
             check=True
@@ -203,36 +229,251 @@ def archive_output():
     shutil.copy2(script_dir / OUTPUT_FILE, archive_file)
     print(f"Archived local chart to {archive_file}", flush=True)
 
+def save_control_field(control_gust_max):
+    """Keep a compact local copy of the control member's regional gust field."""
+    script_dir = Path(__file__).resolve().parent
+    archive_dir = script_dir / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_file = archive_dir / f"gust_control_{run_id[2:8]}_{run_id[8:10]}.npz"
+    np.savez_compressed(
+        archive_file,
+        run_id=run_id,
+        latitude=control_gust_max.latitude.values,
+        longitude=control_gust_max.longitude.values,
+        gust_m_s=control_gust_max.values,
+    )
+    print(f"Saved local control-member data to {archive_file}", flush=True)
+
+def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
+    """Render one gust map and return the map axes bounds in image pixels."""
+    field = field.transpose("latitude", "longitude")
+    with plt.rc_context({"font.family": font_name, "font.size": 11}):
+        fig = plt.figure(figsize=(7.5, 6), dpi=dpi)
+        ax = fig.add_axes([0.04, 0.13, 0.92, 0.80])
+        ax.pcolormesh(
+            field.longitude.values,
+            field.latitude.values,
+            np.ma.masked_invalid(field.values),
+            shading="auto",
+            cmap=cmap,
+            norm=norm,
+            rasterized=True,
+        )
+        if coastlines:
+            ax.add_collection(LineCollection(coastlines, colors="black", linewidths=0.65, zorder=3))
+        if borders:
+            ax.add_collection(LineCollection(borders, colors="black", linewidths=0.6, zorder=4))
+        ax.set_xlim(PLOT_LON_WEST, PLOT_LON_EAST)
+        ax.set_ylim(PLOT_LAT_SOUTH, PLOT_LAT_NORTH)
+        ax.set_aspect("equal")
+        ax.set_anchor("N")
+        ax.set_title(title, fontsize=13, pad=8, fontproperties=title_font)
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        cax = fig.add_axes([0.13, 0.055, 0.74, 0.025])
+        cbar = fig.colorbar(
+            plt.cm.ScalarMappable(norm=norm, cmap=cmap),
+            cax=cax,
+            orientation="horizontal",
+            boundaries=bounds,
+            ticks=bounds,
+            spacing="proportional",
+            drawedges=True,
+            format="%g",
+        )
+        cbar.set_label("Maximum gust (mph)", fontsize=11, labelpad=7)
+
+        fig.canvas.draw()
+        bbox = ax.get_window_extent()
+        canvas_width, canvas_height = fig.canvas.get_width_height()
+        map_box = {
+            "left": float(bbox.x0),
+            "top": float(canvas_height - bbox.y1),
+            "width": float(bbox.width),
+            "height": float(bbox.height),
+        }
+        fig.savefig(destination, dpi=dpi, facecolor="white")
+        plt.close(fig)
+    return map_box
+
+def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds):
+    """Create a clickable maximum-gust map with local member PNG lookups."""
+    if run_family != "00_12":
+        return
+
+    member_numbers = np.asarray(gust_mph.number.values, dtype=int)
+    if len(member_numbers) != 50 or 0 in member_numbers:
+        raise ValueError(
+            "The interactive chart expects exactly 50 perturbed members; "
+            f"received member numbers {member_numbers.tolist()}."
+        )
+
+    script_dir = Path(__file__).resolve().parent
+    member_plot_dir = script_dir / MEMBER_PLOT_DIR
+    member_plot_dir.mkdir(parents=True, exist_ok=True)
+
+    for member_number in member_numbers:
+        member_field = gust_mph.sel(number=int(member_number)).where(
+            gust_mph.sel(number=int(member_number)) >= MAX_GUST_MIN
+        )
+        member_label = f"Perturbed member {member_number}"
+        save_map_image(
+            member_field,
+            f"{member_label} | Peak gust over {FORECAST_HOURS} hours",
+            member_plot_dir / f"member_{member_number:02d}.png",
+            max_cmap,
+            max_norm,
+            max_bounds,
+            dpi=150,
+        )
+
+    absolute_max_gust = absolute_max_gust.transpose("latitude", "longitude")
+    base_map = absolute_max_gust.where(absolute_max_gust >= MAX_GUST_MIN)
+    map_box = save_map_image(
+        base_map,
+        "Absolute maximum gust across 50 perturbed members",
+        script_dir / INTERACTIVE_MAP,
+        max_cmap,
+        max_norm,
+        max_bounds,
+        dpi=150,
+    )
+
+    values = gust_mph.transpose("number", "latitude", "longitude").values
+    valid = np.isfinite(values)
+    winner_index = np.argmax(np.where(valid, values, -np.inf), axis=0)
+    has_data = valid.any(axis=0)
+    winner_numbers = member_numbers[winner_index].astype(np.uint8)
+    winner_numbers[~has_data] = 255
+    winner_numbers[
+        absolute_max_gust.values < MAX_GUST_MIN
+    ] = 255
+    winner_map_b64 = base64.b64encode(winner_numbers.tobytes(order="C")).decode("ascii")
+
+    latitudes_json = json.dumps(absolute_max_gust.latitude.values.tolist())
+    longitudes_json = json.dumps(absolute_max_gust.longitude.values.tolist())
+    map_box_json = json.dumps(map_box, separators=(",", ":"))
+    winner_map_json = json.dumps(winner_map_b64)
+    html_template = '''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ECMWF gust maximum member selector</title>
+  <style>
+    :root { color-scheme: light; font-family: Figtree, Arial, sans-serif; }
+    body { margin: 0; padding: 24px; color: #18212b; background: #f3f5f7; }
+    h1 { margin: 0 0 8px; font-size: 1.6rem; }
+    .intro { margin: 0 0 18px; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+    section { background: white; padding: 14px; border-radius: 8px; box-shadow: 0 1px 5px #0002; }
+    h2 { margin: 0 0 8px; font-size: 1.1rem; }
+    .plot { width: 100%; height: auto; display: block; cursor: crosshair; }
+    #member-image { cursor: default; }
+    #selection { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <h1>ECMWF ensemble peak gusts</h1>
+  <p class="intro">Forecast run: __RUN_LABEL__ | Click a point on the left to show the perturbed member with the highest peak gust there.</p>
+  <main>
+    <section>
+      <h2>Absolute maximum gust across 50 perturbed members</h2>
+      <img id="selector-map" class="plot" src="__BASE_MAP__" alt="Clickable absolute maximum gust map">
+    </section>
+    <section>
+      <h2>Selected member's peak gust map</h2>
+      <p id="selection">Select a coloured point on the left map.</p>
+      <img id="member-image" class="plot" alt="Selected ensemble member peak gust map" hidden>
+    </section>
+  </main>
+  <script>
+    const latitudes = __LATITUDES__;
+    const longitudes = __LONGITUDES__;
+    const mapBox = __MAP_BOX__;
+    const winnerBytes = Uint8Array.from(atob(__WINNER_MAP__), c => c.charCodeAt(0));
+    const selector = document.getElementById('selector-map');
+    const memberImage = document.getElementById('member-image');
+    const selection = document.getElementById('selection');
+    const north = __NORTH__;
+    const south = __SOUTH__;
+    const west = __WEST__;
+    const east = __EAST__;
+
+    function nearestIndex(values, target) {
+      let bestIndex = 0;
+      let bestDistance = Infinity;
+      for (let i = 0; i < values.length; i++) {
+        const distance = Math.abs(values[i] - target);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = i;
+        }
+      }
+      return bestIndex;
+    }
+
+    selector.addEventListener('click', event => {
+      if (!selector.complete) return;
+      const rect = selector.getBoundingClientRect();
+      const px = (event.clientX - rect.left) * selector.naturalWidth / rect.width;
+      const py = (event.clientY - rect.top) * selector.naturalHeight / rect.height;
+      if (px < mapBox.left || px > mapBox.left + mapBox.width ||
+          py < mapBox.top || py > mapBox.top + mapBox.height) return;
+
+      const lon = west + (px - mapBox.left) / mapBox.width * (east - west);
+      const lat = north - (py - mapBox.top) / mapBox.height * (north - south);
+      const row = nearestIndex(latitudes, lat);
+      const col = nearestIndex(longitudes, lon);
+      const member = winnerBytes[row * longitudes.length + col];
+      if (member === 255) {
+        selection.textContent = 'No mapped gust at this point. Select a coloured point.';
+        memberImage.hidden = true;
+        return;
+      }
+
+      selection.textContent = `At ${latitudes[row].toFixed(2)}°N, ${Math.abs(longitudes[col]).toFixed(2)}°${longitudes[col] < 0 ? 'W' : 'E'}: perturbed member ${member} produced the maximum gust.`;
+      memberImage.src = `gust_member_plots/member_${String(member).padStart(2, '0')}.png`;
+      memberImage.hidden = false;
+    });
+  </script>
+</body>
+</html>
+'''
+    replacements = {
+        "__RUN_LABEL__": f"{run_label} {target_date}Z, next {FORECAST_HOURS} hours",
+        "__BASE_MAP__": INTERACTIVE_MAP.name,
+        "__LATITUDES__": latitudes_json,
+        "__LONGITUDES__": longitudes_json,
+        "__MAP_BOX__": map_box_json,
+        "__WINNER_MAP__": winner_map_json,
+        "__NORTH__": str(CROP_LAT_NORTH),
+        "__SOUTH__": str(CROP_LAT_SOUTH),
+        "__WEST__": str(CROP_LON_WEST),
+        "__EAST__": str(CROP_LON_EAST),
+    }
+    html = html_template
+    for placeholder, value in replacements.items():
+        html = html.replace(placeholder, value)
+    (script_dir / INTERACTIVE_HTML).write_text(html, encoding="utf-8")
+    print(
+        f"Interactive selector saved to {script_dir / INTERACTIVE_HTML} "
+        f"with {len(member_numbers)} perturbed-member maps at 150 dpi.",
+        flush=True,
+    )
+
 # --- 1. DATA RETRIEVAL WITH FALLBACK ---
 # Use the previously working Azure source and batch each compatible forecast
 # stretch into one retrieve call.
 
 def fetch_ensemble_run(date, time, label):
-    """Attempt to download all forecast steps for a specific date and time."""
-    print(f"Attempting download for {label} run (time={time}, date={date})...", flush=True)
+    """Download and retain the forecast stretches for pf and cf separately."""
+    global PERTURBED_FILES, CONTROL_FILES
+    print(f"Preparing {label} run (time={time}, date={date})...", flush=True)
 
-    def download_forecast_stretch(stretch):
-        name, param, steps = stretch
-        temp_file = f"stretch_{name}_{param}.tmp"
-        client.retrieve(
-            date=date,
-            time=time,
-            stream="enfo",
-            type="pf",
-            param=param,
-            step=steps,
-            target=temp_file
-        )
-        print(
-            f"  [{label}] Downloaded {param} steps t+{steps[0]:03d}h to "
-            f"t+{steps[-1]:03d}h from Azure",
-            flush=True
-        )
-        return temp_file
-
-    # ECMWF's published gust intervals vary with lead time. The 10fg fields
-    # through T+90 are only 1-hour maxima at 3-hour output times; 10fg3 then
-    # provides 3-hour maxima through T+144, followed by 6-hour 10fg maxima.
+    data_dir = Path("archive") / "forecast_data" / f"{date}_{time:02d}"
+    data_dir.mkdir(parents=True, exist_ok=True)
     forecast_stretches = [
         ("t003_t090", "10fg", list(range(3, 91, 3))),
         ("t093_t144", "10fg3", list(range(93, 145, 3))),
@@ -242,16 +483,53 @@ def fetch_ensemble_run(date, time, label):
             ("t150_t168", "10fg", list(range(150, 169, 6)))
         )
 
-    with ThreadPoolExecutor(max_workers=len(forecast_stretches)) as executor:
-        temp_files = list(executor.map(download_forecast_stretch, forecast_stretches))
+    def download_stretch(member_type, stretch):
+        name, param, steps = stretch
+        data_label = "control" if member_type == "cf" else "pf"
+        final_file = data_dir / f"{data_label}_{name}_{param}.grib2"
+        partial_file = Path(str(final_file) + ".part")
+        if final_file.exists() and final_file.stat().st_size > 0:
+            print(f"  Reusing saved {member_type} file {final_file.name}", flush=True)
+            return final_file
+        print(
+            f"  Downloading {member_type} {param} t+{steps[0]:03d}h to "
+            f"t+{steps[-1]:03d}h...",
+            flush=True,
+        )
+        client.retrieve(
+            date=date,
+            time=time,
+            stream="oper" if member_type == "cf" else "enfo",
+            type="fc" if member_type == "cf" else "pf",
+            param=param,
+            step=steps,
+            target=str(partial_file),
+        )
+        partial_file.replace(final_file)
+        print(f"  Saved {final_file}", flush=True)
+        return final_file
 
-    print(f"Concatenating forecast stretches into {SOURCE_FILE}...", flush=True)
-    with open(SOURCE_FILE, "wb") as outfile:
-        for temp_file in temp_files:
-            if os.path.exists(temp_file):
-                with open(temp_file, "rb") as infile:
-                    outfile.write(infile.read())
-                os.remove(temp_file)
+    # The prior all-stretches file contains the perturbed members only. Reuse
+    # it when present; otherwise retrieve each perturbed stretch separately.
+    combined_pf = data_dir / "forecast_all_stretches.grib2"
+    if combined_pf.exists() and combined_pf.stat().st_size > 0:
+        PERTURBED_FILES = [combined_pf]
+        print(f"Reusing preserved perturbed-member data {combined_pf}", flush=True)
+    else:
+        with ThreadPoolExecutor(max_workers=len(forecast_stretches)) as executor:
+            PERTURBED_FILES = list(executor.map(
+                lambda stretch: download_stretch("pf", stretch), forecast_stretches
+            ))
+
+    # Since IFS Cycle 50r1, the ENS control is the high-resolution forecast
+    # published as stream=oper/type=fc. The 06/18 HRES cycles end at T+90.
+    control_stretches = (
+        forecast_stretches if run_family == "00_12" else forecast_stretches[:1]
+    )
+    with ThreadPoolExecutor(max_workers=len(control_stretches)) as executor:
+        CONTROL_FILES = list(executor.map(
+            lambda stretch: download_stretch("cf", stretch), control_stretches
+        ))
 
     print(f"Downloading land-sea mask for {label} run...", flush=True)
     client.retrieve(
@@ -288,22 +566,22 @@ print("Land-sea mask ready.", flush=True)
 # --- 3. DIRECT DATA PROCESSING ---
 print("Processing GRIB dataset with xarray...", flush=True)
 period_maxes = []
-for dataset in cfgrib.open_datasets(
-    SOURCE_FILE, backend_kwargs={"indexpath": ""}
-):
-    gust_variables = [
-        name for name in dataset.data_vars
-        if "fg10" in name.lower() or "10fg" in name.lower()
-    ]
-    if gust_variables:
-        cropped = crop_region(dataset)
-        for variable in gust_variables:
-            gust_period = cropped[variable]
-            if "step" in gust_period.dims:
-                gust_period = gust_period.max(dim="step", keep_attrs=True)
-            period_maxes.append(gust_period.load().rename("fg10"))
-    dataset.close()
-
+for forecast_file in PERTURBED_FILES:
+  for dataset in cfgrib.open_datasets(
+      forecast_file, backend_kwargs={"indexpath": ""}
+    ):
+      gust_variables = [
+          name for name in dataset.data_vars
+          if "fg10" in name.lower() or "10fg" in name.lower()
+      ]
+      if gust_variables:
+          cropped = crop_region(dataset)
+          for variable in gust_variables:
+              gust_period = cropped[variable]
+              if "step" in gust_period.dims:
+                  gust_period = gust_period.max(dim="step", keep_attrs=True)
+              period_maxes.append(gust_period.load().rename("fg10"))
+      dataset.close()
 if not period_maxes:
     raise ValueError("No 10 m gust fields found in the downloaded GRIB data.")
 
@@ -312,6 +590,44 @@ if not period_maxes:
 gust_max = xr.concat(period_maxes, dim="forecast_period").max(
     dim="forecast_period", keep_attrs=True
 ).rename("fg10")
+
+# Keep the control member's derived field locally for future use. It is
+# downloaded and reduced separately, so it cannot enter the 50-member charts.
+control_period_maxes = []
+for control_file in CONTROL_FILES:
+    for dataset in cfgrib.open_datasets(
+        control_file, backend_kwargs={"indexpath": ""}
+    ):
+        gust_variables = [
+            name for name in dataset.data_vars
+            if "fg10" in name.lower() or "10fg" in name.lower()
+        ]
+        if gust_variables:
+            cropped = crop_region(dataset)
+            for variable in gust_variables:
+                control_period = cropped[variable]
+                if "step" in control_period.dims:
+                    control_period = control_period.max(dim="step", keep_attrs=True)
+                control_period_maxes.append(control_period.load().rename("fg10"))
+        dataset.close()
+
+if not control_period_maxes:
+    raise ValueError("No control-member gust fields found in the downloaded GRIB data.")
+control_gust_max = xr.concat(
+    control_period_maxes, dim="forecast_period"
+).max(dim="forecast_period", keep_attrs=True).rename("fg10")
+if "number" in control_gust_max.dims:
+    if control_gust_max.sizes["number"] != 1:
+        raise ValueError("Expected exactly one control member in control GRIB data.")
+    control_gust_max = control_gust_max.isel(number=0, drop=True)
+save_control_field(control_gust_max)
+
+# Current probabilities, maxima, and interactive maps always use members 1–50.
+member_numbers = np.asarray(gust_max.number.values, dtype=int)
+if len(member_numbers) != 50 or 0 in member_numbers:
+    raise ValueError(
+        f"Expected 50 perturbed members, found {member_numbers.tolist()}"
+    )
 
 gust_field, land_mask = xr.align(gust_max, land_mask, join="exact")
 landgust = (gust_field * land_mask).rename("landgust")
@@ -356,6 +672,11 @@ median_max_gust = gust_mph.median(dim="number", skipna=True)
 prob_bounds, prob_cmap, prob_norm = make_scale(0, 100, PROB_COLOUR_STEP, PROB_COLOUR_MAP)
 max_bounds, max_cmap, max_norm = make_scale(MAX_GUST_MIN, MAX_GUST_MAX, MAX_GUST_STEP, MAX_GUST_COLOUR_MAP)
 median_bounds, median_cmap, median_norm = make_scale(MEDIAN_GUST_MIN, MEDIAN_GUST_MAX, MEDIAN_GUST_STEP, MEDIAN_GUST_COLOUR_MAP)
+
+if run_family == "00_12":
+    create_interactive_member_chart(
+        absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
+    )
 
 forecast_time = gust_max["time"].dt.strftime("%d/%m/%y %HZ").item()
 
@@ -442,5 +763,7 @@ cleanup_temporary_files()
 print("Pushing generated chart to GitHub...", flush=True)
 publish_output()
 run_state[run_family] = run_id
+if run_family == "00_12":
+    run_state["interactive_00_12"] = run_id
 RUN_STATE_FILE.write_text(json.dumps(run_state, indent=2) + "\n")
 print("Processing complete.", flush=True)
