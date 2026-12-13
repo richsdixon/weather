@@ -531,6 +531,24 @@ def historical_percentile(
 
 
 
+def historical_joint_sea_wave_percentile(
+    records: list[dict[str, Any]], percentile: float
+) -> tuple[float | None, int]:
+    """Return a linearly interpolated percentile of historical sea level + waves."""
+    values = sorted(
+        float(record["sea_level_height_msl"]) + float(record["wave_height"])
+        for record in records
+        if record.get("sea_level_height_msl") is not None and record.get("wave_height") is not None
+    )
+    if not values:
+        return None, 0
+    rank = (len(values) - 1) * percentile
+    lower = int(rank)
+    upper = min(lower + 1, len(values) - 1)
+    fraction = rank - lower
+    return values[lower] + fraction * (values[upper] - values[lower]), len(values)
+
+
 def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
 
@@ -599,8 +617,8 @@ def main(location: Location) -> None:
     notes: list[str] = []
     grid_locations: dict[str, tuple[float | None, float | None]] = {}
     colors = {
-        "Wind": "#E53935",
-        "Mist/Fog": "#424242",
+        "Wind": "#000000",
+        "Mist/Fog": "#808080",
         "Frost": "#1E88E5",
         "Snowfall": "#00BCD4",
         "Heavy rain": "#43A047",
@@ -675,8 +693,8 @@ def main(location: Location) -> None:
 
     sea_level_p98: float | None = None
     sea_level_history_count = 0
-    wave_height_p90: float | None = None
-    wave_height_history_count = 0
+    joint_sea_wave_p98: float | None = None
+    joint_history_count = 0
     marine_history_start: str | None = None
     marine_history_end: str | None = None
     if location.include_marine:
@@ -685,13 +703,13 @@ def main(location: Location) -> None:
             sea_level_p98, sea_level_history_count = historical_percentile(
                 marine_history, "sea_level_height_msl", 0.98
             )
-            wave_height_p90, wave_height_history_count = historical_percentile(
-                marine_history, "wave_height", 0.90
+            joint_sea_wave_p98, joint_history_count = historical_joint_sea_wave_percentile(
+                marine_history, 0.98
             )
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
-            if sea_level_p98 is None or wave_height_p90 is None:
+            if sea_level_p98 is None or joint_sea_wave_p98 is None:
                 notes.append("Historical marine percentiles unavailable: no complete component values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
             notes.append(f"Historical sea + wave percentile unavailable ({exc})")
@@ -720,10 +738,63 @@ def main(location: Location) -> None:
             )
         )
 
+    marine_timeline = parse_times(marine_times)
+    marine_group = "Total water level"
+    # Draw the wave contribution before the atmospheric bars so overlapping bars remain visible.
+    if marine_timeline and total_water_level_values:
+        wave_segment_styles: list[str | None] = []
+        for index in range(len(marine_timeline) - 1):
+            sea_points = sea_level_values[index:index + 2]
+            wave_points = wave_height_values[index:index + 2]
+            total_points = total_water_level_values[index:index + 2]
+            valid = (
+                len(sea_points) == 2
+                and len(wave_points) == 2
+                and len(total_points) == 2
+                and all(value is not None for value in sea_points + wave_points + total_points)
+            )
+            if not valid:
+                wave_segment_styles.append(None)
+                continue
+            joint_is_top_2pct = joint_sea_wave_p98 is not None and any(
+                value > joint_sea_wave_p98 for value in total_points
+            )
+            wave_segment_styles.append(
+                "rgba(215,25,28,0.50)" if joint_is_top_2pct else "rgba(128,128,128,0.50)"
+            )
+
+        run_start = 0
+        while run_start < len(wave_segment_styles):
+            fill_color = wave_segment_styles[run_start]
+            if fill_color is None:
+                run_start += 1
+                continue
+            run_end = run_start + 1
+            while run_end < len(wave_segment_styles) and wave_segment_styles[run_end] == fill_color:
+                run_end += 1
+            area_times = marine_timeline[run_start:run_end + 1]
+            area_sea_levels = sea_level_values[run_start:run_end + 1]
+            area_total_levels = total_water_level_values[run_start:run_end + 1]
+            fig.add_trace(
+                go.Scatter(
+                    x=area_times + area_times[::-1],
+                    y=area_total_levels + area_sea_levels[::-1],
+                    mode="lines",
+                    line={"width": 0, "color": "rgba(0,0,0,0)"},
+                    fill="toself",
+                    fillcolor=fill_color,
+                    name="Wave height contribution",
+                    legendgroup=marine_group,
+                    yaxis="y2",
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
+            run_start = run_end
+
     # Derive bar widths from every forecast timestep, including zero-probability times.
     # Otherwise an isolated nonzero event would stretch to the next event and look smeared.
     bar_timeline = sorted({time for values in event_data.values() for time in values})
-    marine_timeline = parse_times(marine_times)
     forecast_timeline = sorted(set(bar_timeline) | set(marine_timeline))
     widths_ms: dict[datetime, int] = {}
     for index, timestamp in enumerate(bar_timeline):
@@ -759,54 +830,6 @@ def main(location: Location) -> None:
     if marine_timeline and total_water_level_values:
         marine_group = "Total water level"
 
-        # Shade wave height above sea level. Each segment is red independently
-        # when either endpoint's wave component exceeds its own historical 90th percentile.
-        wave_segment_styles: list[str | None] = []
-        for index in range(len(marine_timeline) - 1):
-            values = (
-                sea_level_values[index:index + 2],
-                wave_height_values[index:index + 2],
-                total_water_level_values[index:index + 2],
-            )
-            valid = all(len(series) == 2 and all(value is not None for value in series) for series in values)
-            if not valid:
-                wave_segment_styles.append(None)
-                continue
-            wave_is_top_decile = (
-                wave_height_p90 is not None
-                and any(value > wave_height_p90 for value in values[1])
-            )
-            wave_segment_styles.append("#d7191c" if wave_is_top_decile else "rgba(128,128,128,0.35)")
-
-        run_start = 0
-        while run_start < len(wave_segment_styles):
-            fill_color = wave_segment_styles[run_start]
-            if fill_color is None:
-                run_start += 1
-                continue
-            run_end = run_start + 1
-            while run_end < len(wave_segment_styles) and wave_segment_styles[run_end] == fill_color:
-                run_end += 1
-            area_times = marine_timeline[run_start:run_end + 1]
-            area_sea_levels = sea_level_values[run_start:run_end + 1]
-            area_total_levels = total_water_level_values[run_start:run_end + 1]
-            fig.add_trace(
-                go.Scatter(
-                    x=area_times + area_times[::-1],
-                    y=area_total_levels + area_sea_levels[::-1],
-                    mode="lines",
-                    line={"width": 0, "color": "rgba(0,0,0,0)"},
-                    fill="toself",
-                    fillcolor=fill_color,
-                    name="Wave height contribution",
-                    legendgroup=marine_group,
-                    yaxis="y2",
-                    hoverinfo="skip",
-                    showlegend=False,
-                )
-            )
-            run_start = run_end
-
         # The sea-level line turns red above its own historical 98th percentile
         # and gets thicker when wind direction rounds to an easterly compass point.
         sea_segment_styles: list[tuple[str, bool] | None] = []
@@ -824,7 +847,8 @@ def main(location: Location) -> None:
                 compass_point_16(direction) in EASTERLY_COMPASS_POINTS
                 for direction in segment_directions
             )
-            sea_segment_styles.append(("#d7191c" if sea_is_top_2pct else "#111111", is_easterly))
+            line_color = "#d7191c" if sea_is_top_2pct else "#1565c0" if is_easterly else "#111111"
+            sea_segment_styles.append((line_color, is_easterly))
 
         run_start = 0
         while run_start < len(sea_segment_styles):
@@ -987,11 +1011,11 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         disclaimer += " The Deal marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
-        if sea_level_p98 is not None and wave_height_p90 is not None:
+        if sea_level_p98 is not None and joint_sea_wave_p98 is not None:
             disclaimer += (
-                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m) and dark grey otherwise. "
-                f"The wave-height fill is red above its separate historical 90th percentile ({wave_height_p90:.2f} m) and grey otherwise. "
-                f"The thresholds use {sea_level_history_count:,} sea-level and {wave_height_history_count:,} wave values "
+                f" The solid sea-level line is red above its separate historical 98th percentile ({sea_level_p98:.2f} m), blue for easterly wind, and black otherwise. "
+                f"The 50%-transparent wave fill is red when the joint sea + wave value exceeds its historical 98th percentile ({joint_sea_wave_p98:.2f} m) and grey otherwise. "
+                f"The thresholds use {sea_level_history_count:,} sea-level values and {joint_history_count:,} joint sea + wave values "
                 f"from {marine_history_start} to {marine_history_end}."
             )
         disclaimer += (
@@ -1020,7 +1044,7 @@ def main(location: Location) -> None:
         legend_items += (
             '<button class="legend-item" type="button" data-group="Total water level" '
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-            '<span>Sea / wave red = own top 10%</span></button>'
+            '<span>Sea p98 red · E wind blue · joint p98 red fill</span></button>'
         )
     legend_class = "chart-legend chart-legend-deal" if location.include_marine else "chart-legend"
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})
@@ -1039,7 +1063,7 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .chart-legend-deal .legend-item[data-group="Total water level"]{{grid-column:span 2}}
 .legend-item.is-hidden{{opacity:.4;text-decoration:line-through}}
 .legend-swatch{{display:inline-block;flex:0 0 12px;width:12px;height:12px;border-radius:1px}}
-.legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 0 0/14px 12px no-repeat,linear-gradient(to bottom,transparent 22%,#d7191c 22% 80%,transparent 80%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(128,128,128,.35) 22% 80%,transparent 80%)}}
+.legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#111 38% 54%,transparent 54%) 0 0/4px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#1565c0 38% 54%,transparent 54%) 4px 0/5px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 9px 0/5px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(215,25,28,.5) 22% 80%,transparent 80%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(128,128,128,.5) 22% 80%,transparent 80%) 7px 0/7px 12px no-repeat}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
 <body>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
