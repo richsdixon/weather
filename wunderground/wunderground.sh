@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e # Exit immediately if a command fails
 
-cd ~/git/weather
+cd /home/richd/git/weather/wunderground
 
 # Run Python script
 /home/richd/git/weather/richard/bin/python wunderground.py
