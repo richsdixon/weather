@@ -10,3 +10,6 @@ marine_history.csv
 
 # Local signature used to detect new photographic weather forecast data
 photo_weather/.last_forecast_signature.json
+
+# Last complete ECMWF ensemble cycles processed by gusts.py
+gusts/.last_ecmwf_gust_runs.json

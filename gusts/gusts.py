@@ -1,4 +1,5 @@
 import os
+import json
 # Silence tqdm progress bars and URL streaming globally
 os.environ["TQDM_DISABLE"] = "1"
 
@@ -51,30 +52,61 @@ title_font = font_manager.FontProperties(fname=str(FIGTREE_SEMIBOLD))
 SOURCE_FILE = Path("pg.grib2")
 LSM_FILE = Path("lsm.grib2")
 OUTPUT_FILE = Path("gust_summary_2x2.png")
+RUN_STATE_FILE = Path(".last_ecmwf_gust_runs.json")
 
-# --- DETERMINE INITIAL FORECAST RUN TIME ---
+# Probe only the final forecast step for each cycle. Client.latest uses HEAD
+# requests, so unchanged or incomplete cycles do not trigger forecast downloads.
+client = Client(source="azure")
 now_utc = datetime.now(timezone.utc)
-current_hour = now_utc.hour
-current_minute = now_utc.minute
-total_minutes = current_hour * 60 + current_minute
+print(f"Checking ECMWF ensemble availability at {now_utc:%Y-%m-%d %H:%M UTC}...", flush=True)
 
-# 08:45 UTC (525 min) to 21:45 UTC (1305 min) -> Try 00Z today
-if 525 <= total_minutes < 1305:
-    target_time = 0   # 00Z ensemble run
-    target_date = 0   # Today
-    run_label = "00Z"
-# 21:45 UTC onwards -> Try 12Z today
-elif total_minutes >= 1305:
-    target_time = 12  # 12Z ensemble run
-    target_date = 0   # Today
-    run_label = "12Z"
-# 00:00 UTC to 08:44 UTC -> Try 12Z from yesterday
-else:
-    target_time = 12  # 12Z ensemble run from previous day
-    target_date = -1  # Yesterday
-    run_label = "12Z (Yesterday)"
+try:
+    run_state = json.loads(RUN_STATE_FILE.read_text()) if RUN_STATE_FILE.exists() else {}
+except (OSError, json.JSONDecodeError):
+    run_state = {}
 
-print(f"Current UTC time: {now_utc.strftime('%Y-%m-%d %H:%M UTC')}", flush=True)
+cycle_checks = [
+    ("00_12", 0, "10fg", 168),
+    ("00_12", 12, "10fg", 168),
+    ("06_18", 6, "10fg3", 144),
+    ("06_18", 18, "10fg3", 144),
+]
+new_runs = []
+for family, cycle_hour, marker_param, final_step in cycle_checks:
+    try:
+        available_run = client.latest(
+            stream="enfo",
+            type="pf",
+            time=cycle_hour,
+            param=marker_param,
+            step=final_step
+        )
+    except ValueError:
+        continue
+
+    run_id = available_run.strftime("%Y%m%d%H")
+    if run_id > run_state.get(family, ""):
+        new_runs.append((available_run, family, run_id))
+
+if not new_runs:
+    print("No new complete ECMWF ensemble run found; skipping forecast download.", flush=True)
+    raise SystemExit(0)
+
+# Process the newest changed cycle. If another family is also new, the hourly
+# check will pick it up on the next invocation.
+target_run, run_family, run_id = max(new_runs, key=lambda item: item[0])
+target_date = target_run.strftime("%Y%m%d")
+target_time = target_run.hour
+run_label = f"{target_time:02d}Z"
+FORECAST_HOURS = 168 if run_family == "00_12" else 144
+OUTPUT_FILE = Path(
+    "gust_summary_2x2.png" if run_family == "00_12"
+    else "gust_summary_0618_2x2.png"
+)
+print(
+    f"New complete {run_label} run {target_date}; preparing {FORECAST_HOURS}-hour chart.",
+    flush=True
+)
 
 # --- MAP VECTOR LAYERS ---
 def extract_line_coords(feature_name, category="cultural", scale="50m"):
@@ -165,7 +197,6 @@ def publish_output():
 # --- 1. DATA RETRIEVAL WITH FALLBACK ---
 # Use the previously working Azure source and batch each compatible forecast
 # stretch into one retrieve call.
-client = Client(source="azure")
 
 def fetch_ensemble_run(date, time, label):
     """Attempt to download all forecast steps for a specific date and time."""
@@ -196,8 +227,11 @@ def fetch_ensemble_run(date, time, label):
     forecast_stretches = [
         ("t003_t090", "10fg", list(range(3, 91, 3))),
         ("t093_t144", "10fg3", list(range(93, 145, 3))),
-        ("t150_t168", "10fg", list(range(150, 169, 6))),
     ]
+    if run_family == "00_12":
+        forecast_stretches.append(
+            ("t150_t168", "10fg", list(range(150, 169, 6)))
+        )
 
     with ThreadPoolExecutor(max_workers=len(forecast_stretches)) as executor:
         temp_files = list(executor.map(download_forecast_stretch, forecast_stretches))
@@ -222,22 +256,12 @@ def fetch_ensemble_run(date, time, label):
     )
     print("Land-sea mask downloaded successfully.", flush=True)
 
-# Attempt primary run with fallback to 00Z if 12Z is incomplete/missing on Azure
+# The availability check only selects runs with their final chart step present.
 try:
     fetch_ensemble_run(target_date, target_time, run_label)
-except Exception as e:
-    if target_time == 12:
-        print(f"\n[WARNING] Failed to download {run_label} ensemble run: {e}", flush=True)
-        print("12Z data is likely not fully uploaded to Azure yet. Falling back to 00Z run...", flush=True)
-        cleanup_temporary_files()
-        
-        target_time = 0
-        target_date = 0
-        run_label = "00Z (Fallback)"
-        fetch_ensemble_run(target_date, target_time, run_label)
-    else:
-        cleanup_temporary_files()
-        raise e
+except Exception:
+    cleanup_temporary_files()
+    raise
 
 # --- 2. LAND-SEA MASK PROCESSING ---
 with xr.open_dataset(
@@ -366,7 +390,7 @@ with plt.rc_context({"font.family": font_name, "font.size": 11}):
         ax.set_yticks([])
 
     fig_probability.suptitle(
-        f"Next 168 Hours: ECMWF Ensemble Gusts | Forecast Time: {forecast_time}",
+        f"Next {FORECAST_HOURS} Hours: ECMWF Ensemble Gusts | Forecast Time: {forecast_time}",
         fontsize=16, y=0.985, fontproperties=title_font
     )
     fig_probability.text(
@@ -407,4 +431,6 @@ print("Cleaning up temporary GRIB files...", flush=True)
 cleanup_temporary_files()
 print("Pushing generated chart to GitHub...", flush=True)
 publish_output()
+run_state[run_family] = run_id
+RUN_STATE_FILE.write_text(json.dumps(run_state, indent=2) + "\n")
 print("Processing complete.", flush=True)
