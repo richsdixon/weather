@@ -893,9 +893,12 @@ def main(location: Location) -> None:
         tzinfo=None,
     )
     visible_start = max(visible_start, forecast_timeline[0])
+    three_day_end = min(
+        forecast_timeline[-1],
+        visible_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3),
+    )
 
     fig.update_layout(
-        title={"text": location.title, "x": 0.5, "xanchor": "center", "pad": {"t": 0, "b": 0}},
         xaxis={
             # The first traces are legend-only proxies with null x-values, so do not
             # rely on Plotly's automatic axis-type detection here.
@@ -922,26 +925,8 @@ def main(location: Location) -> None:
         bargap=0,
         hovermode="closest",
         showlegend=False,
-        margin={"b": 145, "l": 55, "r": 20, "t": 48},
+        margin={"b": 145, "l": 55, "r": 20, "t": 12},
         font={"family": "Figtree", "size": 13, "color": "#17212b"},
-        title_font={"family": "Figtree Black", "size": 18},
-        annotations=[
-            {
-                "text": f"Generated {generated_at:%a %d %b %H:%M}",
-                "xref": "paper",
-                "yref": "paper",
-                "x": 0.995,
-                "y": 0.01,
-                "xanchor": "right",
-                "yanchor": "bottom",
-                "xshift": -2,
-                "yshift": 5,
-                "showarrow": False,
-                "font": {"family": "Figtree", "size": 9, "color": "#59636b"},
-                "bgcolor": "rgba(255,255,255,0.78)",
-                "borderpad": 2,
-            }
-        ],
         template="plotly_white",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -1040,6 +1025,10 @@ def main(location: Location) -> None:
 @font-face{{font-family:'Figtree';src:url(data:font/ttf;base64,{font_data}) format('truetype');font-style:normal;font-weight:600;font-display:swap}}
 @font-face{{font-family:'Figtree Black';src:url(data:font/ttf;base64,{title_font_data}) format('truetype');font-style:normal;font-weight:900;font-display:swap}}
 body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-sizing:border-box;color:#17212b;overflow-x:hidden}}.plotly-graph-div{{width:100%!important}}#notes{{max-width:none;padding:0 8px;font-size:.9rem;line-height:1.5;color:#43515c}}
+.chart-header{{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:6px;padding:0 8px;margin:0 0 -4px;min-height:30px;position:relative;z-index:2}}
+.chart-title{{margin:0;text-align:center;white-space:nowrap;font-family:'Figtree Black',sans-serif;font-size:clamp(.78rem,3vw,1.125rem);font-weight:900;line-height:1.15}}
+.generated-label{{justify-self:end;text-align:right;white-space:nowrap;color:#59636b;font-size:clamp(.55rem,1.8vw,.72rem)}}
+#forecast-range{{justify-self:start;max-width:100%;font:inherit;font-size:clamp(.65rem,2vw,.8rem);color:#17212b;background:#fff;border:1px solid #b8c1c9;border-radius:4px;padding:4px 6px}}
 #run-times{{max-width:none;padding:0 8px;font-size:1rem;line-height:1.5;color:#17212b;margin:.7rem 0}}
 .chart-legend{{display:flex;flex-wrap:nowrap;justify-content:space-between;gap:4px 18px;width:100%;padding:0 8px;box-sizing:border-box;margin:-30px 0 14px;overflow-x:auto}}
 .legend-item{{display:flex;flex:0 0 auto;align-items:center;gap:8px;min-width:0;padding:4px 0;white-space:nowrap;border:0;background:transparent;color:#17212b;font:inherit;font-size:clamp(.7rem,2.1vw,.9rem);text-align:left;cursor:pointer}}
@@ -1050,14 +1039,23 @@ body{{font-family:'Figtree',sans-serif;font-weight:600;margin:0;padding:8px;box-
 .legend-marine-swatch{{display:inline-block;flex:0 0 14px;width:14px;height:12px;background:linear-gradient(to bottom,transparent 38%,#111 38% 54%,transparent 54%) 0 0/4px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#1565c0 38% 54%,transparent 54%) 4px 0/5px 12px no-repeat,linear-gradient(to bottom,transparent 38%,#d7191c 38% 54%,transparent 54%) 9px 0/5px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(215,25,28,.5) 22% 80%,transparent 80%) 0 0/7px 12px no-repeat,linear-gradient(to bottom,transparent 22%,rgba(128,128,128,.5) 22% 80%,transparent 80%) 7px 0/7px 12px no-repeat}}
 @media(max-width:420px){{.chart-legend{{gap:4px 12px}}.legend-item{{gap:5px}}}}
 </style></head>
-<body>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
+<body><header class="chart-header"><select id="forecast-range" aria-label="Forecast range"><option value="3">3 days (including today)</option><option value="7" selected>7 days</option></select><h1 class="chart-title">{escape(location.title)}</h1><span class="generated-label">Generated {generated_at:%a %d %b %H:%M}</span></header>{html}<div id="chart-legend" class="{legend_class}" aria-label="Photo weather legend">{legend_items}</div>
 <p id="run-times">{initialization_blurb}</p><p id="notes">{footnotes}</p>
 <script>
 (() => {{
   const graph = document.querySelector('.plotly-graph-div');
   const buttons = document.querySelectorAll('.legend-item');
+  const rangeSelect = document.querySelector('#forecast-range');
+  const rangeStart = '{visible_start:%Y-%m-%dT%H:%M:%S}';
+  const rangeEnds = {{
+    3: '{three_day_end:%Y-%m-%dT%H:%M:%S}',
+    7: '{visible_end:%Y-%m-%dT%H:%M:%S}'
+  }};
   const attach = () => {{
     if (!graph || !graph.data || !window.Plotly) {{ requestAnimationFrame(attach); return; }}
+    rangeSelect.addEventListener('change', () => {{
+      Plotly.relayout(graph, {{'xaxis.range': [rangeStart, rangeEnds[rangeSelect.value]]}});
+    }});
     buttons.forEach(button => button.addEventListener('click', () => {{
       const group = button.dataset.group;
       const indices = graph.data.reduce((found, trace, index) => {{
