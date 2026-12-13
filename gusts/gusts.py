@@ -234,7 +234,7 @@ def save_control_field(control_gust_max):
     script_dir = Path(__file__).resolve().parent
     archive_dir = script_dir / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    archive_file = archive_dir / f"gust_control_{run_id[2:8]}_{run_id[8:10]}.npz"
+    archive_file = archive_dir / "gust_control_latest.npz"
     np.savez_compressed(
         archive_file,
         run_id=run_id,
@@ -350,12 +350,16 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
         absolute_max_gust.values < MAX_GUST_MIN
     ] = 255
     winner_map_b64 = base64.b64encode(winner_numbers.tobytes(order="C")).decode("ascii")
+    max_gust_values = np.nan_to_num(
+        absolute_max_gust.values.astype(float), nan=-1.0
+    ).tolist()
 
     latitudes_json = json.dumps(absolute_max_gust.latitude.values.tolist())
+    max_gusts_json = json.dumps(max_gust_values, separators=(",", ":"))
     longitudes_json = json.dumps(absolute_max_gust.longitude.values.tolist())
     map_box_json = json.dumps(map_box, separators=(",", ":"))
     winner_map_json = json.dumps(winner_map_b64)
-    html_template = '''<!doctype html>
+    html_template = r'''<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -383,8 +387,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
       <img id="selector-map" class="plot" src="__BASE_MAP__" alt="Clickable absolute maximum gust map">
     </section>
     <section>
-      <h2>Selected member's peak gust map</h2>
-      <p id="selection">Select a coloured point on the left map.</p>
+      <h2 id="selection">Click a coloured point on the left map.</h2>
       <img id="member-image" class="plot" alt="Selected ensemble member peak gust map" hidden>
     </section>
   </main>
@@ -393,6 +396,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     const longitudes = __LONGITUDES__;
     const mapBox = __MAP_BOX__;
     const winnerBytes = Uint8Array.from(atob(__WINNER_MAP__), c => c.charCodeAt(0));
+    const maximumGusts = __MAX_GUSTS__;
     const selector = document.getElementById('selector-map');
     const memberImage = document.getElementById('member-image');
     const selection = document.getElementById('selection');
@@ -428,12 +432,16 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
       const col = nearestIndex(longitudes, lon);
       const member = winnerBytes[row * longitudes.length + col];
       if (member === 255) {
-        selection.textContent = 'No mapped gust at this point. Select a coloured point.';
+        selection.textContent = 'Click a coloured point on the left map.';
         memberImage.hidden = true;
         return;
       }
 
-      selection.textContent = `At ${latitudes[row].toFixed(2)}°N, ${Math.abs(longitudes[col]).toFixed(2)}°${longitudes[col] < 0 ? 'W' : 'E'}: perturbed member ${member} produced the maximum gust.`;
+      const latitudeText = latitudes[row].toFixed(2).replace(/\.?0+$/, '');
+      const longitudeText = Math.abs(longitudes[col]).toFixed(2).replace(/\.?0+$/, '');
+      const longitudeHemisphere = longitudes[col] < 0 ? 'W' : 'E';
+      const gustMph = Math.round(maximumGusts[row][col]);
+      selection.textContent = `${latitudeText}N, ${longitudeText}${longitudeHemisphere}: Member ${member}, Gust ${gustMph} mph`;
       memberImage.src = `gust_member_plots/member_${String(member).padStart(2, '0')}.png`;
       memberImage.hidden = false;
     });
@@ -448,6 +456,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
         "__LONGITUDES__": longitudes_json,
         "__MAP_BOX__": map_box_json,
         "__WINNER_MAP__": winner_map_json,
+        "__MAX_GUSTS__": max_gusts_json,
         "__NORTH__": str(CROP_LAT_NORTH),
         "__SOUTH__": str(CROP_LAT_SOUTH),
         "__WEST__": str(CROP_LON_WEST),
@@ -472,8 +481,18 @@ def fetch_ensemble_run(date, time, label):
     global PERTURBED_FILES, CONTROL_FILES
     print(f"Preparing {label} run (time={time}, date={date})...", flush=True)
 
-    data_dir = Path("archive") / "forecast_data" / f"{date}_{time:02d}"
-    data_dir.mkdir(parents=True, exist_ok=True)
+    data_root = Path("archive") / "forecast_data"
+    data_dir = data_root / f"{date}_{time:02d}"
+    data_root.mkdir(parents=True, exist_ok=True)
+    # Keep only the current run's source data so hourly cycles do not grow the
+    # local archive indefinitely. Reprocessing this same run preserves its files.
+    for previous_data in data_root.iterdir():
+        if previous_data == data_dir:
+            continue
+        if previous_data.is_dir():
+            shutil.rmtree(previous_data)
+        else:
+            previous_data.unlink()
     forecast_stretches = [
         ("t003_t090", "10fg", list(range(3, 91, 3))),
         ("t093_t144", "10fg3", list(range(93, 145, 3))),
