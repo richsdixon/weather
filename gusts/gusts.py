@@ -199,7 +199,7 @@ def archive_output():
     script_dir = Path(__file__).resolve().parent
     archive_dir = script_dir / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    archive_file = archive_dir / f"gust_{target_run:%y%m%d_%H}.png"
+    archive_file = archive_dir / f"gust_{run_id[2:8]}_{run_id[8:10]}.png"
     shutil.copy2(script_dir / OUTPUT_FILE, archive_file)
     print(f"Archived local chart to {archive_file}", flush=True)
 
