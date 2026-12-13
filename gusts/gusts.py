@@ -194,6 +194,15 @@ def publish_output():
 
     subprocess.run(["git", "push"], cwd=repo_root, check=True)
 
+def archive_output():
+    """Keep a local copy named for the forecast cycle."""
+    script_dir = Path(__file__).resolve().parent
+    archive_dir = script_dir / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_file = archive_dir / f"gust_{target_run:%y%m%d_%H}.png"
+    shutil.copy2(script_dir / OUTPUT_FILE, archive_file)
+    print(f"Archived local chart to {archive_file}", flush=True)
+
 # --- 1. DATA RETRIEVAL WITH FALLBACK ---
 # Use the previously working Azure source and batch each compatible forecast
 # stretch into one retrieve call.
@@ -425,6 +434,7 @@ with plt.rc_context({"font.family": font_name, "font.size": 11}):
     fig_probability.savefig(OUTPUT_FILE, dpi=300, bbox_inches="tight", facecolor="white")
     plt.close(fig_probability)
     print(f"Summary figure saved to {OUTPUT_FILE}", flush=True)
+    archive_output()
 
 # --- 5. CLEANUP TEMPORARY FILES ---
 print("Cleaning up temporary GRIB files...", flush=True)
