@@ -6,7 +6,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 
-API_KEY = "e5b2a88d11944d64b2a88d11946d6443"
+API_KEY_PATH = Path.home() / ".config" / "wunderground" / "api_key"
+if not API_KEY_PATH.is_file():
+    raise RuntimeError(f"Wunderground API key file not found: {API_KEY_PATH}")
+API_KEY = API_KEY_PATH.read_text(encoding="utf-8").strip()
+if not API_KEY:
+    raise RuntimeError(f"Wunderground API key file is empty: {API_KEY_PATH}")
 STATIONS = {
     "ICIREN71": {"nickname": "Cirencester", "colour": "#1f77b4"},
     "IBUCKING20": {"nickname": "Great Missenden", "colour": "#d62728"},
