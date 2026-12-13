@@ -292,6 +292,8 @@ def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
             "top": float(canvas_height - bbox.y1),
             "width": float(bbox.width),
             "height": float(bbox.height),
+            "canvas_width": int(canvas_width),
+            "canvas_height": int(canvas_height),
         }
         fig.savefig(destination, dpi=dpi, facecolor="white")
         plt.close(fig)
@@ -376,6 +378,12 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     .plot { width: 100%; height: auto; display: block; cursor: crosshair; }
     #member-image { cursor: default; }
     #selection { min-height: 1.5em; }
+    .member-map-wrapper { position: relative; }
+    #location-marker {
+      position: absolute; display: none; box-sizing: border-box;
+      transform: translate(-50%, -50%); border: 2px solid #ed2024;
+      background: rgba(237, 32, 36, 0.12); pointer-events: none;
+    }
   </style>
 </head>
 <body>
@@ -388,7 +396,10 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     </section>
     <section>
       <h2 id="selection">Click a coloured point on the left map.</h2>
-      <img id="member-image" class="plot" alt="Selected ensemble member peak gust map" hidden>
+      <div id="member-map-wrapper" class="member-map-wrapper">
+        <img id="member-image" class="plot" alt="Selected ensemble member peak gust map" hidden>
+        <div id="location-marker" aria-hidden="true"></div>
+      </div>
     </section>
   </main>
   <script>
@@ -400,6 +411,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     const selector = document.getElementById('selector-map');
     const memberImage = document.getElementById('member-image');
     const selection = document.getElementById('selection');
+    const locationMarker = document.getElementById('location-marker');
     const north = __NORTH__;
     const south = __SOUTH__;
     const west = __WEST__;
@@ -418,6 +430,18 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
       return bestIndex;
     }
 
+    function showLocationMarker(row, col) {
+      const longitudeStep = Math.abs(longitudes[1] - longitudes[0]);
+      const latitudeStep = Math.abs(latitudes[0] - latitudes[1]);
+      const x = mapBox.left + (longitudes[col] - west) / (east - west) * mapBox.width;
+      const y = mapBox.top + (north - latitudes[row]) / (north - south) * mapBox.height;
+      locationMarker.style.left = `${x / mapBox.canvas_width * 100}%`;
+      locationMarker.style.top = `${y / mapBox.canvas_height * 100}%`;
+      locationMarker.style.width = `${mapBox.width * longitudeStep / (east - west) / mapBox.canvas_width * 100}%`;
+      locationMarker.style.height = `${mapBox.height * latitudeStep / (north - south) / mapBox.canvas_height * 100}%`;
+      locationMarker.style.display = 'block';
+    }
+
     selector.addEventListener('click', event => {
       if (!selector.complete) return;
       const rect = selector.getBoundingClientRect();
@@ -434,6 +458,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
       if (member === 255) {
         selection.textContent = 'Click a coloured point on the left map.';
         memberImage.hidden = true;
+        locationMarker.style.display = 'none';
         return;
       }
 
@@ -444,6 +469,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
       selection.textContent = `${latitudeText}N, ${longitudeText}${longitudeHemisphere}: Member ${member}, Gust ${gustMph} mph`;
       memberImage.src = `gust_member_plots/member_${String(member).padStart(2, '0')}.png`;
       memberImage.hidden = false;
+      showLocationMarker(row, col);
     });
   </script>
 </body>
