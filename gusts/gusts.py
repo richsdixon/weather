@@ -1,6 +1,7 @@
 import os
 import json
 import base64
+import hashlib
 import time
 # Silence tqdm progress bars and URL streaming globally
 os.environ["TQDM_DISABLE"] = "1"
@@ -8,12 +9,14 @@ os.environ["TQDM_DISABLE"] = "1"
 import shutil
 import subprocess
 import logging
+import zipfile
 from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import xarray as xr
 import cfgrib
+from netCDF4 import Dataset as NetCDFDataset, num2date
 
 # Disable internal ECMWF / multiurl verbosity
 logging.getLogger("ecmwf.opendata").setLevel(logging.ERROR)
@@ -32,6 +35,8 @@ from matplotlib.collections import LineCollection
 # Map feature extraction dependencies
 import cartopy.feature as cfeature
 from shapely.geometry import LineString, MultiLineString, Polygon, MultiPolygon
+from shapely import contains_xy
+from cartopy.io import shapereader
 
 # --- CONFIGURATION & PATHS ---
 CROP_LAT_NORTH = 62.5
@@ -60,6 +65,12 @@ RUN_STATE_FILE = Path(".last_ecmwf_gust_runs.json")
 INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
+HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
+HISTORY_HTML = Path("SST_vs_History.html")
+HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
+HISTORY_TEMPLATE = Path("SSI_vs_History.html")
+HISTORY_THRESHOLD = 25.0  # m/s
+HISTORY_AREAS = ["All", "Ireland", "UK", "France", "Belgium", "Netherlands", "Sweden", "Denmark", "Germany"]
 
 # Probe only the final forecast step for each cycle. Client.latest uses HEAD
 # requests, so unchanged or incomplete cycles do not trigger forecast downloads.
@@ -209,6 +220,8 @@ def publish_output():
             (script_dir / INTERACTIVE_HTML).relative_to(repo_root),
             (script_dir / INTERACTIVE_MAP).relative_to(repo_root),
             (script_dir / MEMBER_PLOT_DIR).relative_to(repo_root),
+            (script_dir / HISTORY_HTML).relative_to(repo_root),
+            (script_dir / HISTORY_MAP).relative_to(repo_root),
         ])
     publish_path_args = [str(path) for path in publish_paths]
 
@@ -514,6 +527,232 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
         flush=True,
     )
 
+def _history_record_hash(central_time, latitudes, longitudes, footprint):
+    """Hash the decoded central time, full grid coordinates, and all values."""
+    digest = hashlib.sha256()
+    digest.update(central_time.encode("ascii"))
+    for values in (latitudes, longitudes, footprint):
+        array = np.ascontiguousarray(values)
+        digest.update(str(array.shape).encode("ascii"))
+        digest.update(array.dtype.str.encode("ascii"))
+        digest.update(array.tobytes())
+    return digest.digest()
+
+def _score_history_field(field, masks, latitudes):
+    weights = np.cos(np.deg2rad(latitudes))[:, None]
+    excess = np.maximum(field - HISTORY_THRESHOLD, 0.0) ** 3
+    weighted = excess * weights
+    return {
+        area: float(np.nansum(weighted[mask], dtype=np.float64))
+        for area, mask in masks.items()
+    }
+
+def _history_region_masks(longitudes, latitudes, land):
+    lon_grid, lat_grid = np.meshgrid(longitudes, latitudes)
+    masks = {"All": land.copy()}
+    countries = {
+        "Ireland": "Ireland", "UK": "United Kingdom", "France": "France",
+        "Belgium": "Belgium", "Netherlands": "Netherlands", "Sweden": "Sweden",
+        "Denmark": "Denmark", "Germany": "Germany",
+    }
+    country_geometries = {}
+    shp_path = shapereader.natural_earth(
+        resolution="10m", category="cultural", name="admin_0_countries"
+    )
+    for record in shapereader.Reader(shp_path).records():
+        name = record.attributes.get("ADMIN")
+        if name in countries.values():
+            country_geometries[name] = record.geometry
+    missing = set(countries.values()) - set(country_geometries)
+    if missing:
+        raise ValueError(f"Natural Earth country polygons missing: {sorted(missing)}")
+    for label, country in countries.items():
+        masks[label] = land & contains_xy(
+            country_geometries[country], lon_grid, lat_grid
+        )
+    return masks, country_geometries["United Kingdom"]
+
+def create_history_comparison(gust_max, land_mask):
+    """Rebuild the standalone SSI/history HTML and UK rank-comparison map."""
+    if not HISTORY_ARCHIVE.is_file():
+        raise FileNotFoundError(f"Historical footprint archive not found: {HISTORY_ARCHIVE}")
+
+    forecast = gust_max.transpose("number", "latitude", "longitude").load()
+    latitudes = np.asarray(forecast.latitude.values, dtype=np.float64)
+    longitudes = np.asarray(forecast.longitude.values, dtype=np.float64)
+    land = np.asarray(
+        land_mask.transpose("latitude", "longitude").values, dtype=bool
+    )
+    if land.shape != (len(latitudes), len(longitudes)):
+        raise ValueError("Land mask and forecast grid have different shapes.")
+    masks, uk_geometry = _history_region_masks(longitudes, latitudes, land)
+    lat_index = np.flatnonzero(
+        (latitudes >= CROP_LAT_SOUTH) & (latitudes <= CROP_LAT_NORTH)
+    )
+    lon_index = np.flatnonzero(
+        (longitudes >= CROP_LON_WEST) & (longitudes <= CROP_LON_EAST)
+    )
+    if len(lat_index) != len(latitudes) or len(lon_index) != len(longitudes):
+        raise ValueError("Forecast grid unexpectedly extends outside configured comparison crop.")
+    history_lat_index = None
+    history_lon_index = None
+
+    historical_scores = {area: [] for area in HISTORY_AREAS}
+    historical_dates, historical_ids = [], []
+    top_uk = []
+    seen = set()
+    input_count = 0
+    with zipfile.ZipFile(HISTORY_ARCHIVE) as archive:
+        names = sorted(name for name in archive.namelist() if name.lower().endswith(".nc"))
+        for name in names:
+            input_count += 1
+            raw = archive.read(name)
+            with NetCDFDataset("history-footprint.nc", memory=raw) as ds:
+                hist_lat = np.asarray(ds.variables["latitude"][:], dtype=np.float64)
+                hist_lon = np.asarray(ds.variables["longitude"][:], dtype=np.float64)
+                footprint = np.ma.asarray(ds.variables["footprint"][0]).filled(np.nan)
+                time_var = ds.variables["footprint_central_time"]
+                date_value = num2date(
+                    time_var[0], time_var.units,
+                    calendar=getattr(time_var, "calendar", "standard"),
+                    only_use_cftime_datetimes=False,
+                )
+                central_time = date_value.isoformat(timespec="seconds")
+                track_id = int(np.asarray(ds.variables["track_id"][:]).reshape(-1)[0])
+                key = _history_record_hash(central_time, hist_lat, hist_lon, footprint)
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                # Match the history coordinates to the forecast crop exactly.
+                normalized_lon = ((hist_lon + 180) % 360) - 180
+                hist_lat_order = np.argsort(hist_lat)[::-1]
+                hist_lon_order = np.argsort(normalized_lon)
+                ordered_lat = hist_lat[hist_lat_order]
+                ordered_lon = normalized_lon[hist_lon_order]
+                if history_lat_index is None:
+                    history_lat_index = np.flatnonzero(
+                        (ordered_lat >= CROP_LAT_SOUTH) & (ordered_lat <= CROP_LAT_NORTH)
+                    )
+                    history_lon_index = np.flatnonzero(
+                        (ordered_lon >= CROP_LON_WEST) & (ordered_lon <= CROP_LON_EAST)
+                    )
+                if not np.array_equal(ordered_lat[history_lat_index], latitudes) or not np.array_equal(
+                    ordered_lon[history_lon_index], longitudes
+                ):
+                    raise ValueError(f"Historical grid does not align with forecast grid: {name}")
+                field = np.asarray(
+                    footprint[np.ix_(hist_lat_order[history_lat_index], hist_lon_order[history_lon_index])],
+                    dtype=np.float32,
+                )
+                scores = _score_history_field(field, masks, latitudes)
+                for area in HISTORY_AREAS:
+                    historical_scores[area].append(scores[area])
+                date_text = date_value.strftime("%Y-%m-%d")
+                historical_dates.append(date_text)
+                historical_ids.append(track_id)
+                top_uk.append((scores["UK"], date_text, track_id, field.copy()))
+                if len(top_uk) > 50:
+                    top_uk.sort(key=lambda row: row[0], reverse=True)
+                    top_uk.pop()
+
+    if len(seen) == 0:
+        raise ValueError("No historical footprint records were read.")
+    removed = input_count - len(seen)
+    print(
+        f"Read {input_count} historical footprints; retained {len(seen)} unique, "
+        f"removed {removed} exact duplicates.", flush=True
+    )
+
+    forecast_values = np.asarray(forecast.values, dtype=np.float32)
+    forecast_scores = {area: [] for area in HISTORY_AREAS}
+    member_numbers = np.asarray(forecast.number.values, dtype=int)
+    for member_index in range(len(member_numbers)):
+        scores = _score_history_field(forecast_values[member_index], masks, latitudes)
+        for area in HISTORY_AREAS:
+            forecast_scores[area].append(scores[area])
+
+    method = (
+        "SSI-style score: maximum 10 m gusts in m/s; "
+        "sum(cos(latitude) × max(wind − 25 m/s, 0)^3) over land grid points. "
+        "Each forecast field is the maximum over 168 hours; each historical "
+        "Hodges footprint is a 72-hour event maximum. Exact duplicate grids "
+        f"with the same central time were collapsed ({removed} copies removed). "
+        "Same-date track IDs remain separate. Historical full-domain footprints "
+        "can overlap and their 72-hour windows can overlap."
+    )
+    data = {
+        "history": historical_scores,
+        "forecast": forecast_scores,
+        "dates": historical_dates,
+        "members": member_numbers.tolist(),
+        "run": f"{run_label} {target_date[:4]}-{target_date[4:6]}-{target_date[6:8]}",
+        "threshold": HISTORY_THRESHOLD,
+        "events": len(seen),
+        "countries": HISTORY_AREAS,
+        "method": method,
+        "trackIds": historical_ids,
+    }
+    script_dir = Path(__file__).resolve().parent
+    template = (script_dir / HISTORY_TEMPLATE).read_text(encoding="utf-8")
+    marker = "const D="
+    start = template.index(marker) + len(marker)
+    _, end_offset = json.JSONDecoder().raw_decode(template[start:])
+    end = start + end_offset
+    html = template[:start] + json.dumps(data, separators=(",", ":")) + template[end:]
+    (script_dir / HISTORY_HTML).write_text(html, encoding="utf-8")
+
+    # Keep the map consistent with the historical UK rank-50 / forecast UK rank-1 view.
+    top_uk.sort(key=lambda row: row[0], reverse=True)
+    hist_score, hist_date, hist_id, hist_field = top_uk[min(49, len(top_uk) - 1)]
+    uk_forecast_scores = forecast_scores["UK"]
+    best_index = int(np.argmax(uk_forecast_scores))
+    best_member = int(member_numbers[best_index])
+    best_score = float(uk_forecast_scores[best_index])
+    land_values = np.where(land, forecast_values[best_index], np.nan)
+    history_values = np.where(land, hist_field, np.nan)
+    colour_max = max(45.0, float(np.nanmax([land_values, history_values])))
+    uk_boundary = uk_geometry.boundary
+    boundary_lines = [uk_boundary] if isinstance(uk_boundary, LineString) else list(uk_boundary.geoms)
+    with plt.rc_context({"font.family": font_name, "font.size": 11}):
+        fig, axes = plt.subplots(1, 2, figsize=(16, 8), sharex=True, sharey=True)
+        fig.subplots_adjust(left=0.045, right=0.985, top=0.82, bottom=0.19, wspace=0.14)
+        xx, yy = np.meshgrid(longitudes, latitudes)
+        for ax, values, title, subtitle in [
+            (axes[0], history_values, f"Historical event · {hist_date}",
+             f"UK historical SSI rank 50 / {len(seen):,} · track {hist_id} · SSI {hist_score:,.1f}"),
+            (axes[1], land_values, f"ECMWF ensemble · member {best_member}",
+             f"Highest forecast SSI for UK · SSI {best_score:,.1f} · {run_label} {target_date} · 168 h"),
+        ]:
+            mesh = ax.pcolormesh(xx, yy, values, shading="auto", cmap="viridis", vmin=0, vmax=colour_max)
+            ax.contour(xx, yy, values, levels=[HISTORY_THRESHOLD], colors="white", linewidths=1.1)
+            for line in boundary_lines:
+                coords = np.asarray(line.coords)
+                ax.plot(coords[:, 0], coords[:, 1], color="#f05b2a", linewidth=1.15, zorder=5)
+            ax.set_xlim(-12.5, 4.2)
+            ax.set_ylim(49.0, 61.5)
+            ax.set_aspect("equal")
+            ax.grid(True, color="#82909a", alpha=0.35, linewidth=0.5)
+            ax.set_title(title, loc="left", fontsize=17, fontproperties=title_font, pad=28)
+            ax.text(0, 1.015, subtitle, transform=ax.transAxes, color="#50606d", fontsize=10.5)
+        axes[0].set_ylabel("Latitude")
+        axes[0].set_xlabel("Longitude")
+        axes[1].set_xlabel("Longitude")
+        fig.suptitle(
+            "UK land gust footprints: historical rank 50 vs forecast rank 1",
+            x=0.045, y=0.97, ha="left", fontsize=20, fontproperties=title_font,
+        )
+        cbar = fig.colorbar(mesh, ax=axes, orientation="horizontal", fraction=0.055, pad=0.075, ticks=np.arange(0, colour_max + 0.1, 5))
+        cbar.set_label("Maximum 10 m wind gust over land (m/s)")
+        fig.text(
+            0.5, 0.025,
+            "Land points only, same 0.25° grid and shared colour scale. Historical footprint: max over its 72 h event window; forecast: max over 168 h. White contour = 25 m/s SSI threshold; UK outline in orange. SSI = area-weighted sum of max(wind − 25 m/s, 0)^3 over UK land.",
+            ha="center", color="#50606d", fontsize=9.5,
+        )
+        fig.savefig(script_dir / HISTORY_MAP, dpi=180, facecolor="white")
+        plt.close(fig)
+    print(f"Updated {HISTORY_HTML} and {HISTORY_MAP} from the local history archive.", flush=True)
+
 # --- 1. DATA RETRIEVAL WITH FALLBACK ---
 # Use the previously working Azure source and batch each compatible forecast
 # stretch into one retrieve call.
@@ -739,6 +978,7 @@ if run_family == "00_12":
     create_interactive_member_chart(
         absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
     )
+    create_history_comparison(gust_max, land_mask)
 
 forecast_time = gust_max["time"].dt.strftime("%d/%m/%y %HZ").item()
 
