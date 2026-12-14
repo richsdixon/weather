@@ -43,6 +43,13 @@ CROP_LAT_NORTH = 62.5
 CROP_LAT_SOUTH = 37.5
 CROP_LON_WEST = -12.5
 CROP_LON_EAST = 20.0
+FOOTPRINT_LAT_NORTH = 67.5
+FOOTPRINT_LAT_SOUTH = 37.5
+FOOTPRINT_LON_WEST = -15.0
+FOOTPRINT_LON_EAST = 30.0
+FOOTPRINT_THRESHOLD_MPS = 25.0
+FOOTPRINT_THRESHOLD_MPH = FOOTPRINT_THRESHOLD_MPS / 0.44704
+FOOTPRINT_BOUNDS_MPH = [55, 65, 75, 85, 95, 105, 125]
 GUST_THRESHOLD = 20  # m/s
 
 PLOT_LAT_NORTH = CROP_LAT_NORTH
@@ -65,6 +72,7 @@ RUN_STATE_FILE = Path(".last_ecmwf_gust_runs.json")
 INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
+HISTORY_FOOTPRINT_DIR = Path("history_footprints")
 HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
 HISTORY_HTML = Path("SST_vs_History.html")
 HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
@@ -171,14 +179,15 @@ coastlines = extract_line_coords("coastline", category="physical", scale="50m")
 borders = extract_line_coords("admin_0_boundary_lines_land", category="cultural", scale="50m")
 
 # --- HELPER FUNCTIONS ---
-def crop_region(dataset):
+def crop_region(dataset, north=CROP_LAT_NORTH, south=CROP_LAT_SOUTH,
+                west=CROP_LON_WEST, east=CROP_LON_EAST):
     dataset = dataset.assign_coords(
         longitude=((dataset.longitude + 180) % 360) - 180
     ).sortby("longitude").sortby("latitude", ascending=False)
     
     cropped = dataset.sel(
-        latitude=slice(CROP_LAT_NORTH, CROP_LAT_SOUTH),
-        longitude=slice(CROP_LON_WEST, CROP_LON_EAST)
+        latitude=slice(north, south),
+        longitude=slice(west, east)
     )
     if cropped.sizes["latitude"] == 0 or cropped.sizes["longitude"] == 0:
         raise ValueError("The selected crop contains no grid points.")
@@ -220,6 +229,7 @@ def publish_output():
             (script_dir / INTERACTIVE_HTML).relative_to(repo_root),
             (script_dir / INTERACTIVE_MAP).relative_to(repo_root),
             (script_dir / MEMBER_PLOT_DIR).relative_to(repo_root),
+            (script_dir / HISTORY_FOOTPRINT_DIR).relative_to(repo_root),
             (script_dir / HISTORY_HTML).relative_to(repo_root),
             (script_dir / HISTORY_MAP).relative_to(repo_root),
         ])
@@ -273,7 +283,10 @@ def save_control_field(control_gust_max):
     )
     print(f"Saved local control-member data to {archive_file}", flush=True)
 
-def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
+def save_map_image(
+    field, title, destination, cmap, norm, bounds, dpi=150, extent=None,
+    colorbar_label="Maximum gust (mph)", tick_labels=None,
+):
     """Render one gust map and return the map axes bounds in image pixels."""
     field = field.transpose("latitude", "longitude")
     with plt.rc_context({"font.family": font_name, "font.size": 11}):
@@ -292,8 +305,10 @@ def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
             ax.add_collection(LineCollection(coastlines, colors="black", linewidths=0.65, zorder=3))
         if borders:
             ax.add_collection(LineCollection(borders, colors="black", linewidths=0.6, zorder=4))
-        ax.set_xlim(PLOT_LON_WEST, PLOT_LON_EAST)
-        ax.set_ylim(PLOT_LAT_SOUTH, PLOT_LAT_NORTH)
+        if extent is None:
+            extent = (PLOT_LON_WEST, PLOT_LON_EAST, PLOT_LAT_SOUTH, PLOT_LAT_NORTH)
+        ax.set_xlim(extent[0], extent[1])
+        ax.set_ylim(extent[2], extent[3])
         ax.set_aspect("equal")
         ax.set_anchor("N")
         ax.set_title(title, fontsize=13, pad=8, fontproperties=title_font)
@@ -311,7 +326,9 @@ def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
             drawedges=True,
             format="%g",
         )
-        cbar.set_label("Maximum gust (mph)", fontsize=11, labelpad=7)
+        cbar.set_label(colorbar_label, fontsize=11, labelpad=7)
+        if tick_labels is not None:
+            cbar.ax.set_xticklabels(tick_labels)
 
         fig.canvas.draw()
         bbox = ax.get_window_extent()
@@ -328,8 +345,8 @@ def save_map_image(field, title, destination, cmap, norm, bounds, dpi=150):
         plt.close(fig)
     return map_box
 
-def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds):
-    """Create a clickable maximum-gust map with local member PNG lookups."""
+def create_interactive_member_chart(absolute_max_gust, gust_mph):
+    """Create a clickable 25 m/s+ gust map with local member PNG lookups."""
     if run_family != "00_12":
         return
 
@@ -343,32 +360,47 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     script_dir = Path(__file__).resolve().parent
     member_plot_dir = script_dir / MEMBER_PLOT_DIR
     member_plot_dir.mkdir(parents=True, exist_ok=True)
+    footprint_cmap = plt.get_cmap("jet", len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
+    footprint_norm = colors.BoundaryNorm(
+        FOOTPRINT_BOUNDS_MPH, footprint_cmap.N, clip=True
+    )
+    footprint_tick_labels = ["55", "65", "75", "85", "95", "105", ">105"]
+    footprint_extent = (
+        FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
+        FOOTPRINT_LAT_SOUTH, FOOTPRINT_LAT_NORTH,
+    )
 
     for member_number in member_numbers:
         member_field = gust_mph.sel(number=int(member_number)).where(
-            gust_mph.sel(number=int(member_number)) >= MAX_GUST_MIN
+            gust_mph.sel(number=int(member_number)) > FOOTPRINT_THRESHOLD_MPH
         )
         member_label = f"Perturbed member {member_number}"
         save_map_image(
             member_field,
-            f"{member_label} | Peak gust over {FORECAST_HOURS} hours",
+            f"{member_label} | Gusts over 25 m/s in next {FORECAST_HOURS} hours",
             member_plot_dir / f"member_{member_number:02d}.png",
-            max_cmap,
-            max_norm,
-            max_bounds,
+            footprint_cmap,
+            footprint_norm,
+            FOOTPRINT_BOUNDS_MPH,
             dpi=150,
+            extent=footprint_extent,
+            colorbar_label="Maximum 10 m gust (mph)",
+            tick_labels=footprint_tick_labels,
         )
 
     absolute_max_gust = absolute_max_gust.transpose("latitude", "longitude")
-    base_map = absolute_max_gust.where(absolute_max_gust >= MAX_GUST_MIN)
+    base_map = absolute_max_gust.where(absolute_max_gust > FOOTPRINT_THRESHOLD_MPH)
     map_box = save_map_image(
         base_map,
-        "Absolute maximum gust across 50 perturbed members",
+        "Absolute maximum gust above 25 m/s across 50 perturbed members",
         script_dir / INTERACTIVE_MAP,
-        max_cmap,
-        max_norm,
-        max_bounds,
+        footprint_cmap,
+        footprint_norm,
+        FOOTPRINT_BOUNDS_MPH,
         dpi=150,
+        extent=footprint_extent,
+        colorbar_label="Maximum 10 m gust (mph)",
+        tick_labels=footprint_tick_labels,
     )
 
     values = gust_mph.transpose("number", "latitude", "longitude").values
@@ -378,7 +410,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     winner_numbers = member_numbers[winner_index].astype(np.uint8)
     winner_numbers[~has_data] = 255
     winner_numbers[
-        absolute_max_gust.values < MAX_GUST_MIN
+        absolute_max_gust.values <= FOOTPRINT_THRESHOLD_MPH
     ] = 255
     winner_map_b64 = base64.b64encode(winner_numbers.tobytes(order="C")).decode("ascii")
     max_gust_values = np.nan_to_num(
@@ -512,10 +544,10 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
         "__MAP_BOX__": map_box_json,
         "__WINNER_MAP__": winner_map_json,
         "__MAX_GUSTS__": max_gusts_json,
-        "__NORTH__": str(CROP_LAT_NORTH),
-        "__SOUTH__": str(CROP_LAT_SOUTH),
-        "__WEST__": str(CROP_LON_WEST),
-        "__EAST__": str(CROP_LON_EAST),
+        "__NORTH__": str(FOOTPRINT_LAT_NORTH),
+        "__SOUTH__": str(FOOTPRINT_LAT_SOUTH),
+        "__WEST__": str(FOOTPRINT_LON_WEST),
+        "__EAST__": str(FOOTPRINT_LON_EAST),
     }
     html = html_template
     for placeholder, value in replacements.items():
@@ -546,6 +578,59 @@ def _score_history_field(field, masks, latitudes):
         area: float(np.nansum(weighted[mask], dtype=np.float64))
         for area, mask in masks.items()
     }
+
+def _history_keep_indices(scores_by_area, dates):
+    """Return the top 50 event indexes per area after adjacent-day filtering."""
+    keep_by_area = {}
+    for area, scores in scores_by_area.items():
+        strongest_by_date = {}
+        for date, score in zip(dates, scores):
+            strongest_by_date[date] = max(strongest_by_date.get(date, -np.inf), score)
+        ordered_dates = sorted(strongest_by_date)
+        suppressed = set()
+        for date_a, date_b in zip(ordered_dates, ordered_dates[1:]):
+            delta = (
+                datetime.strptime(date_b, "%Y-%m-%d")
+                - datetime.strptime(date_a, "%Y-%m-%d")
+            ).days
+            if delta != 1:
+                continue
+            value_a, value_b = strongest_by_date[date_a], strongest_by_date[date_b]
+            high, low = max(value_a, value_b), min(value_a, value_b)
+            if high == 0 or low >= high * 0.8:
+                suppressed.add(date_b if value_a >= value_b else date_a)
+        ranked = [
+            index for index, date in enumerate(dates)
+            if date not in suppressed
+        ]
+        ranked.sort(key=lambda index: scores[index], reverse=True)
+        keep_by_area[area] = ranked[:50]
+    return keep_by_area
+
+def save_footprint_image(field_m_s, latitudes, longitudes, title, destination):
+    """Render one sea-inclusive footprint map using the shared gust bands."""
+    footprint_cmap = plt.get_cmap("jet", len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
+    footprint_norm = colors.BoundaryNorm(
+        FOOTPRINT_BOUNDS_MPH, footprint_cmap.N, clip=True
+    )
+    footprint_mph = np.where(
+        field_m_s > FOOTPRINT_THRESHOLD_MPS,
+        field_m_s / 0.44704,
+        np.nan,
+    )
+    field = xr.DataArray(
+        footprint_mph,
+        dims=("latitude", "longitude"),
+        coords={"latitude": latitudes, "longitude": longitudes},
+    )
+    return save_map_image(
+        field, title, destination, footprint_cmap, footprint_norm,
+        FOOTPRINT_BOUNDS_MPH, dpi=150,
+        extent=(FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
+                FOOTPRINT_LAT_SOUTH, FOOTPRINT_LAT_NORTH),
+        colorbar_label="Maximum 10 m gust (mph)",
+        tick_labels=["55", "65", "75", "85", "95", "105", ">105"],
+    )
 
 def _history_region_masks(longitudes, latitudes, land):
     lon_grid, lat_grid = np.meshgrid(longitudes, latitudes)
@@ -578,27 +663,40 @@ def create_history_comparison(gust_max, land_mask):
         raise FileNotFoundError(f"Historical footprint archive not found: {HISTORY_ARCHIVE}")
 
     forecast = gust_max.transpose("number", "latitude", "longitude").load()
-    latitudes = np.asarray(forecast.latitude.values, dtype=np.float64)
-    longitudes = np.asarray(forecast.longitude.values, dtype=np.float64)
+    footprint_latitudes = np.asarray(forecast.latitude.values, dtype=np.float64)
+    footprint_longitudes = np.asarray(forecast.longitude.values, dtype=np.float64)
     land = np.asarray(
         land_mask.transpose("latitude", "longitude").values, dtype=bool
     )
-    if land.shape != (len(latitudes), len(longitudes)):
+    if land.shape != (len(footprint_latitudes), len(footprint_longitudes)):
         raise ValueError("Land mask and forecast grid have different shapes.")
-    masks, uk_geometry = _history_region_masks(longitudes, latitudes, land)
-    lat_index = np.flatnonzero(
-        (latitudes >= CROP_LAT_SOUTH) & (latitudes <= CROP_LAT_NORTH)
+    score_lat_index = np.flatnonzero(
+        (footprint_latitudes >= CROP_LAT_SOUTH)
+        & (footprint_latitudes <= CROP_LAT_NORTH)
     )
-    lon_index = np.flatnonzero(
-        (longitudes >= CROP_LON_WEST) & (longitudes <= CROP_LON_EAST)
+    score_lon_index = np.flatnonzero(
+        (footprint_longitudes >= CROP_LON_WEST)
+        & (footprint_longitudes <= CROP_LON_EAST)
     )
-    if len(lat_index) != len(latitudes) or len(lon_index) != len(longitudes):
-        raise ValueError("Forecast grid unexpectedly extends outside configured comparison crop.")
+    score_latitudes = footprint_latitudes[score_lat_index]
+    score_longitudes = footprint_longitudes[score_lon_index]
+    score_land = land[np.ix_(score_lat_index, score_lon_index)]
+    masks, uk_geometry = _history_region_masks(
+        score_longitudes, score_latitudes, score_land
+    )
+    forecast_values = np.asarray(forecast.values, dtype=np.float32)
+    forecast_score_values = forecast_values[:, score_lat_index][:, :, score_lon_index]
+    expected_score_lats = np.arange(CROP_LAT_NORTH, CROP_LAT_SOUTH - 0.001, -0.25)
+    expected_score_lons = np.arange(CROP_LON_WEST, CROP_LON_EAST + 0.001, 0.25)
+    if not np.array_equal(score_latitudes, expected_score_lats) or not np.array_equal(
+        score_longitudes, expected_score_lons
+    ):
+        raise ValueError("Forecast grid does not include the SSI comparison domain.")
     history_lat_index = None
     history_lon_index = None
 
     historical_scores = {area: [] for area in HISTORY_AREAS}
-    historical_dates, historical_ids = [], []
+    historical_dates, historical_ids, historical_image_names = [], [], []
     top_uk = []
     seen = set()
     input_count = 0
@@ -624,7 +722,7 @@ def create_history_comparison(gust_max, land_mask):
                     continue
                 seen.add(key)
 
-                # Match the history coordinates to the forecast crop exactly.
+                # Match the history coordinates to the expanded gust-map grid.
                 normalized_lon = ((hist_lon + 180) % 360) - 180
                 hist_lat_order = np.argsort(hist_lat)[::-1]
                 hist_lon_order = np.argsort(normalized_lon)
@@ -632,26 +730,34 @@ def create_history_comparison(gust_max, land_mask):
                 ordered_lon = normalized_lon[hist_lon_order]
                 if history_lat_index is None:
                     history_lat_index = np.flatnonzero(
-                        (ordered_lat >= CROP_LAT_SOUTH) & (ordered_lat <= CROP_LAT_NORTH)
+                        (ordered_lat >= FOOTPRINT_LAT_SOUTH)
+                        & (ordered_lat <= FOOTPRINT_LAT_NORTH)
                     )
                     history_lon_index = np.flatnonzero(
-                        (ordered_lon >= CROP_LON_WEST) & (ordered_lon <= CROP_LON_EAST)
+                        (ordered_lon >= FOOTPRINT_LON_WEST)
+                        & (ordered_lon <= FOOTPRINT_LON_EAST)
                     )
-                if not np.array_equal(ordered_lat[history_lat_index], latitudes) or not np.array_equal(
-                    ordered_lon[history_lon_index], longitudes
+                if not np.array_equal(ordered_lat[history_lat_index], footprint_latitudes) or not np.array_equal(
+                    ordered_lon[history_lon_index], footprint_longitudes
                 ):
                     raise ValueError(f"Historical grid does not align with forecast grid: {name}")
-                field = np.asarray(
+                field_wide = np.asarray(
                     footprint[np.ix_(hist_lat_order[history_lat_index], hist_lon_order[history_lon_index])],
                     dtype=np.float32,
                 )
-                scores = _score_history_field(field, masks, latitudes)
+                field_score = field_wide[np.ix_(score_lat_index, score_lon_index)]
+                scores = _score_history_field(field_score, masks, score_latitudes)
                 for area in HISTORY_AREAS:
                     historical_scores[area].append(scores[area])
                 date_text = date_value.strftime("%Y-%m-%d")
                 historical_dates.append(date_text)
                 historical_ids.append(track_id)
-                top_uk.append((scores["UK"], date_text, track_id, field.copy()))
+                image_name = (
+                    f"history_{date_text.replace('-', '')}_track{track_id}_"
+                    f"{key.hex()[:8]}.png"
+                )
+                historical_image_names.append(image_name)
+                top_uk.append((scores["UK"], date_text, track_id, field_score.copy()))
                 if len(top_uk) > 50:
                     top_uk.sort(key=lambda row: row[0], reverse=True)
                     top_uk.pop()
@@ -664,13 +770,80 @@ def create_history_comparison(gust_max, land_mask):
         f"removed {removed} exact duplicates.", flush=True
     )
 
-    forecast_values = np.asarray(forecast.values, dtype=np.float32)
     forecast_scores = {area: [] for area in HISTORY_AREAS}
     member_numbers = np.asarray(forecast.number.values, dtype=int)
     for member_index in range(len(member_numbers)):
-        scores = _score_history_field(forecast_values[member_index], masks, latitudes)
+        scores = _score_history_field(
+            forecast_score_values[member_index], masks, score_latitudes
+        )
         for area in HISTORY_AREAS:
             forecast_scores[area].append(scores[area])
+
+    top_history_by_area = _history_keep_indices(historical_scores, historical_dates)
+    history_map_indexes = set().union(*top_history_by_area.values())
+    script_dir = Path(__file__).resolve().parent
+    history_image_dir = script_dir / HISTORY_FOOTPRINT_DIR
+    history_image_dir.mkdir(parents=True, exist_ok=True)
+    missing_image_indexes = {
+        index for index in history_map_indexes
+        if not (history_image_dir / historical_image_names[index]).is_file()
+    }
+    if missing_image_indexes:
+        print(
+            f"Precompiling {len(missing_image_indexes)} historical footprint maps "
+            "for the top 50 of each area.", flush=True
+        )
+        second_seen = set()
+        unique_index = 0
+        with zipfile.ZipFile(HISTORY_ARCHIVE) as archive:
+            names = sorted(
+                name for name in archive.namelist()
+                if name.lower().endswith(".nc")
+            )
+            for name in names:
+                raw = archive.read(name)
+                with NetCDFDataset("history-footprint.nc", memory=raw) as ds:
+                    hist_lat = np.asarray(ds.variables["latitude"][:], dtype=np.float64)
+                    hist_lon = np.asarray(ds.variables["longitude"][:], dtype=np.float64)
+                    footprint = np.ma.asarray(
+                        ds.variables["footprint"][0]
+                    ).filled(np.nan)
+                    time_var = ds.variables["footprint_central_time"]
+                    date_value = num2date(
+                        time_var[0], time_var.units,
+                        calendar=getattr(time_var, "calendar", "standard"),
+                        only_use_cftime_datetimes=False,
+                    )
+                    central_time = date_value.isoformat(timespec="seconds")
+                    track_id = int(
+                        np.asarray(ds.variables["track_id"][:]).reshape(-1)[0]
+                    )
+                    key = _history_record_hash(
+                        central_time, hist_lat, hist_lon, footprint
+                    )
+                    if key in second_seen:
+                        continue
+                    second_seen.add(key)
+                    if unique_index in missing_image_indexes:
+                        normalized_lon = ((hist_lon + 180) % 360) - 180
+                        hist_lat_order = np.argsort(hist_lat)[::-1]
+                        hist_lon_order = np.argsort(normalized_lon)
+                        map_field = np.asarray(
+                            footprint[np.ix_(
+                                hist_lat_order[history_lat_index],
+                                hist_lon_order[history_lon_index],
+                            )],
+                            dtype=np.float32,
+                        )
+                        date_text = date_value.strftime("%Y-%m-%d")
+                        image_name = historical_image_names[unique_index]
+                        save_footprint_image(
+                            map_field, footprint_latitudes, footprint_longitudes,
+                            f"Historical gust footprint · {date_text} · track {track_id}",
+                            history_image_dir / image_name,
+                        )
+                    unique_index += 1
+        print("Historical hover maps are ready.", flush=True)
 
     method = (
         "SSI-style score: maximum 10 m gusts in m/s; "
@@ -692,8 +865,8 @@ def create_history_comparison(gust_max, land_mask):
         "countries": HISTORY_AREAS,
         "method": method,
         "trackIds": historical_ids,
+        "historyImages": historical_image_names,
     }
-    script_dir = Path(__file__).resolve().parent
     template = (script_dir / HISTORY_TEMPLATE).read_text(encoding="utf-8")
     marker = "const D="
     start = template.index(marker) + len(marker)
@@ -709,15 +882,15 @@ def create_history_comparison(gust_max, land_mask):
     best_index = int(np.argmax(uk_forecast_scores))
     best_member = int(member_numbers[best_index])
     best_score = float(uk_forecast_scores[best_index])
-    land_values = np.where(land, forecast_values[best_index], np.nan)
-    history_values = np.where(land, hist_field, np.nan)
+    land_values = np.where(score_land, forecast_score_values[best_index], np.nan)
+    history_values = np.where(score_land, hist_field, np.nan)
     colour_max = max(45.0, float(np.nanmax([land_values, history_values])))
     uk_boundary = uk_geometry.boundary
     boundary_lines = [uk_boundary] if isinstance(uk_boundary, LineString) else list(uk_boundary.geoms)
     with plt.rc_context({"font.family": font_name, "font.size": 11}):
         fig, axes = plt.subplots(1, 2, figsize=(16, 8), sharex=True, sharey=True)
         fig.subplots_adjust(left=0.045, right=0.985, top=0.82, bottom=0.19, wspace=0.14)
-        xx, yy = np.meshgrid(longitudes, latitudes)
+        xx, yy = np.meshgrid(score_longitudes, score_latitudes)
         for ax, values, title, subtitle in [
             (axes[0], history_values, f"Historical event · {hist_date}",
              f"UK historical SSI rank 50 / {len(seen):,} · track {hist_id} · SSI {hist_score:,.1f}"),
@@ -855,7 +1028,10 @@ except Exception:
 with xr.open_dataset(
     LSM_FILE, engine="cfgrib", backend_kwargs={"indexpath": ""}
 ) as dataset:
-    lsm = crop_region(dataset).load()
+    lsm = crop_region(
+        dataset, FOOTPRINT_LAT_NORTH, FOOTPRINT_LAT_SOUTH,
+        FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
+    ).load()
 
 lsm["lsm"] = (lsm["lsm"] >= 0.5).astype("int8")
 lsm["lsm"].attrs = {"long_name": "Binary land mask", "units": "1"}
@@ -876,7 +1052,10 @@ for forecast_file in PERTURBED_FILES:
           if "fg10" in name.lower() or "10fg" in name.lower()
       ]
       if gust_variables:
-          cropped = crop_region(dataset)
+          cropped = crop_region(
+              dataset, FOOTPRINT_LAT_NORTH, FOOTPRINT_LAT_SOUTH,
+              FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
+          )
           for variable in gust_variables:
               gust_period = cropped[variable]
               if "step" in gust_period.dims:
@@ -904,7 +1083,10 @@ for control_file in CONTROL_FILES:
             if "fg10" in name.lower() or "10fg" in name.lower()
         ]
         if gust_variables:
-            cropped = crop_region(dataset)
+            cropped = crop_region(
+                dataset, FOOTPRINT_LAT_NORTH, FOOTPRINT_LAT_SOUTH,
+                FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
+            )
             for variable in gust_variables:
                 control_period = cropped[variable]
                 if "step" in control_period.dims:
@@ -930,16 +1112,29 @@ if len(member_numbers) != 50 or 0 in member_numbers:
         f"Expected 50 perturbed members, found {member_numbers.tolist()}"
     )
 
-gust_field, land_mask = xr.align(gust_max, land_mask, join="exact")
-landgust = (gust_field * land_mask).rename("landgust")
-landgust.attrs = gust_max.attrs.copy()
-landgust.attrs["long_name"] = "Maximum gust over land"
+summary_gust_max = gust_max.sel(
+    latitude=slice(CROP_LAT_NORTH, CROP_LAT_SOUTH),
+    longitude=slice(CROP_LON_WEST, CROP_LON_EAST),
+)
+summary_land_mask = land_mask.sel(
+    latitude=slice(CROP_LAT_NORTH, CROP_LAT_SOUTH),
+    longitude=slice(CROP_LON_WEST, CROP_LON_EAST),
+)
+gust_field, summary_land_mask = xr.align(
+    summary_gust_max, summary_land_mask, join="exact"
+)
+summary_landgust = (gust_field * summary_land_mask).rename("landgust")
+summary_landgust.attrs = gust_max.attrs.copy()
+summary_landgust.attrs["long_name"] = "Maximum gust over land"
 
 member_score = (
-    (landgust - GUST_THRESHOLD).where(landgust > GUST_THRESHOLD, 0) ** 3
+    (summary_landgust - GUST_THRESHOLD).where(summary_landgust > GUST_THRESHOLD, 0) ** 3
 ).sum(dim=["latitude", "longitude"]).rename("member_score")
-
-print(f"Calculations complete for {landgust.sizes['number']} members.", flush=True)
+print(
+    f"Calculations complete for {summary_gust_max.sizes['number']} members on the "
+    f"{summary_gust_max.sizes['latitude']}×{summary_gust_max.sizes['longitude']} "
+    "summary grid.", flush=True
+)
 
 # --- 4. PLOTTING & VISUALIZATION ---
 THRESHOLDS_MPH = [50, 70]
@@ -955,20 +1150,22 @@ MEDIAN_GUST_MAX = 100
 MEDIAN_GUST_STEP = 5
 
 gust_mph = gust_max / 0.44704
+summary_gust_mph = summary_gust_max / 0.44704
 thresholds = xr.DataArray(
     THRESHOLDS_MPH,
     dims="threshold_mph",
     coords={"threshold_mph": THRESHOLDS_MPH}
 )
 
-valid_members = gust_mph.count(dim="number")
+valid_members = summary_gust_mph.count(dim="number")
 gust_probability = (
-    100 * (gust_mph > thresholds).sum(dim="number")
+    100 * (summary_gust_mph > thresholds).sum(dim="number")
     / valid_members.where(valid_members > 0)
 ).rename("gust_probability")
 
-absolute_max_gust = gust_mph.max(dim="number", skipna=True)
-median_max_gust = gust_mph.median(dim="number", skipna=True)
+absolute_max_gust = summary_gust_mph.max(dim="number", skipna=True)
+median_max_gust = summary_gust_mph.median(dim="number", skipna=True)
+interactive_absolute_max_gust = gust_mph.max(dim="number", skipna=True)
 
 prob_bounds, prob_cmap, prob_norm = make_scale(0, 100, PROB_COLOUR_STEP, PROB_COLOUR_MAP)
 max_bounds, max_cmap, max_norm = make_scale(MAX_GUST_MIN, MAX_GUST_MAX, MAX_GUST_STEP, MAX_GUST_COLOUR_MAP)
@@ -976,7 +1173,7 @@ median_bounds, median_cmap, median_norm = make_scale(MEDIAN_GUST_MIN, MEDIAN_GUS
 
 if run_family == "00_12":
     create_interactive_member_chart(
-        absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
+        interactive_absolute_max_gust, gust_mph
     )
     create_history_comparison(gust_max, land_mask)
 
