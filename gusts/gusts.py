@@ -905,9 +905,8 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid
         "max(gust − 25 m/s, 0)^3) over land cells. Historical gusts are first "
         f"adjusted by fg10 × (1 − {HISTORICAL_GUST_LSM_ALPHA} × lsm); forecast "
         f"gusts are unchanged. Fixed {POPULATION_YEAR} GHS-WUP-POP R2025A "
-        "population counts are used. One common factor "
-        f"({population_score_factor:.8g}) scales the strongest historical EUR "
-        f"event to {POPULATION_INDEX_TARGET:g}. Forecast members use the "
+        "population counts are used. One shared factor scales the strongest "
+        f"historical EUR event to {POPULATION_INDEX_TARGET:g}. Forecast members use the "
         "maximum over 168 hours; historical Hodges footprints are 72-hour "
         "event maxima. Exact duplicate grids with the same central time were "
         f"collapsed ({removed} copies removed). Same-date track IDs remain "
@@ -927,7 +926,6 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid
         "historyImages": historical_image_names,
         "historyImageStyle": HISTORY_IMAGE_STYLE,
         "populationYear": POPULATION_YEAR,
-        "populationScoreFactor": population_score_factor,
         "populationIndexTarget": POPULATION_INDEX_TARGET,
     }
     template = (script_dir / HISTORY_TEMPLATE).read_text(encoding="utf-8")
