@@ -1,6 +1,7 @@
 import os
 import json
 import base64
+import time
 # Silence tqdm progress bars and URL streaming globally
 os.environ["TQDM_DISABLE"] = "1"
 
@@ -62,7 +63,22 @@ MEMBER_PLOT_DIR = Path("gust_member_plots")
 
 # Probe only the final forecast step for each cycle. Client.latest uses HEAD
 # requests, so unchanged or incomplete cycles do not trigger forecast downloads.
-client = Client(source="azure")
+def create_client():
+    for attempt in range(3):
+        try:
+            return Client(source="azure")
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status not in (502, 503, 504) or attempt == 2:
+                raise
+            delay = 10 * (attempt + 1)
+            print(
+                f"Azure token service returned HTTP {status}; retrying in {delay}s...",
+                flush=True,
+            )
+            time.sleep(delay)
+
+client = create_client()
 now_utc = datetime.now(timezone.utc)
 print(f"Checking ECMWF ensemble availability at {now_utc:%Y-%m-%d %H:%M UTC}...", flush=True)
 
@@ -519,6 +535,7 @@ def fetch_ensemble_run(date, time, label):
             shutil.rmtree(previous_data)
         else:
             previous_data.unlink()
+    data_dir.mkdir(parents=True, exist_ok=True)
     forecast_stretches = [
         ("t003_t090", "10fg", list(range(3, 91, 3))),
         ("t093_t144", "10fg3", list(range(93, 145, 3))),
