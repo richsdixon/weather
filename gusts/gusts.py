@@ -876,6 +876,7 @@ def create_history_comparison(gust_max, land_mask):
         "method": method,
         "trackIds": historical_ids,
         "historyImages": historical_image_names,
+        "historyImageStyle": HISTORY_IMAGE_STYLE,
     }
     template = (script_dir / HISTORY_TEMPLATE).read_text(encoding="utf-8")
     marker = "const D="
