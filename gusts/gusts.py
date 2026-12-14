@@ -72,12 +72,13 @@ INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
 HISTORY_FOOTPRINT_DIR = Path("history_footprints")
-HISTORY_IMAGE_STYLE = "legacy-ensemble-v1"
+HISTORY_IMAGE_STYLE = "legacy-ensemble-v1-lsm-alpha-0.075"
 HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
 HISTORY_HTML = Path("SST_vs_History.html")
 HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
 HISTORY_TEMPLATE = Path("SSI_vs_History.html")
 HISTORY_THRESHOLD = 25.0  # m/s
+HISTORICAL_GUST_LSM_ALPHA = 0.075
 HISTORY_AREAS = ["All", "Ireland", "UK", "France", "Belgium", "Netherlands", "Sweden", "Denmark", "Germany"]
 
 # Probe only the final forecast step for each cycle. Client.latest uses HEAD
@@ -649,7 +650,7 @@ def _history_region_masks(longitudes, latitudes, land):
         )
     return masks, country_geometries["United Kingdom"]
 
-def create_history_comparison(gust_max, land_mask):
+def create_history_comparison(gust_max, land_mask, lsm_fraction):
     """Rebuild the standalone SSI/history HTML and UK rank-comparison map."""
     if not HISTORY_ARCHIVE.is_file():
         raise FileNotFoundError(f"Historical footprint archive not found: {HISTORY_ARCHIVE}")
@@ -660,6 +661,14 @@ def create_history_comparison(gust_max, land_mask):
     land = np.asarray(
         land_mask.transpose("latitude", "longitude").values, dtype=bool
     )
+    _, aligned_lsm_fraction = xr.align(
+        gust_max.isel(number=0, drop=True), lsm_fraction, join="exact"
+    )
+    lsm_values = np.asarray(
+        aligned_lsm_fraction.transpose("latitude", "longitude").values,
+        dtype=np.float32,
+    )
+    historical_adjustment = 1.0 - HISTORICAL_GUST_LSM_ALPHA * lsm_values
     if land.shape != (len(footprint_latitudes), len(footprint_longitudes)):
         raise ValueError("Land mask and forecast grid have different shapes.")
     score_lat_index = np.flatnonzero(
@@ -737,6 +746,7 @@ def create_history_comparison(gust_max, land_mask):
                     footprint[np.ix_(hist_lat_order[history_lat_index], hist_lon_order[history_lon_index])],
                     dtype=np.float32,
                 )
+                field_wide *= historical_adjustment
                 field_score = field_wide[np.ix_(score_lat_index, score_lon_index)]
                 scores = _score_history_field(field_score, masks, score_latitudes)
                 for area in HISTORY_AREAS:
@@ -835,6 +845,7 @@ def create_history_comparison(gust_max, land_mask):
                             )],
                             dtype=np.float32,
                         )
+                        map_field *= historical_adjustment
                         date_text = date_value.strftime("%Y-%m-%d")
                         image_name = historical_image_names[unique_index]
                         save_footprint_image(
@@ -844,6 +855,12 @@ def create_history_comparison(gust_max, land_mask):
                         )
                     unique_index += 1
         print("Historical hover maps are ready.", flush=True)
+    required_image_names = {
+        historical_image_names[index] for index in history_map_indexes
+    }
+    for stale_image in history_image_dir.glob("history_*.png"):
+        if stale_image.name not in required_image_names:
+            stale_image.unlink()
     style_marker.write_text(HISTORY_IMAGE_STYLE + "\n", encoding="utf-8")
 
     method = (
@@ -853,7 +870,9 @@ def create_history_comparison(gust_max, land_mask):
         "Hodges footprint is a 72-hour event maximum. Exact duplicate grids "
         f"with the same central time were collapsed ({removed} copies removed). "
         "Same-date track IDs remain separate. Historical full-domain footprints "
-        "can overlap and their 72-hour windows can overlap."
+        "can overlap and their 72-hour windows can overlap. Historical fields "
+        f"are adjusted by fg10 × (1 − {HISTORICAL_GUST_LSM_ALPHA} × lsm) "
+        "before SSI scoring and map rendering; forecast fields are unchanged."
     )
     data = {
         "history": historical_scores,
@@ -1035,11 +1054,11 @@ with xr.open_dataset(
         FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
     ).load()
 
-lsm["lsm"] = (lsm["lsm"] >= 0.5).astype("int8")
-lsm["lsm"].attrs = {"long_name": "Binary land mask", "units": "1"}
-land_mask = lsm["lsm"].isel({
+lsm_fraction = lsm["lsm"].isel({
     dim: 0 for dim in lsm["lsm"].dims if dim not in ("latitude", "longitude")
-}, drop=True)
+}, drop=True).astype("float32")
+land_mask = (lsm_fraction >= 0.5).astype("int8")
+land_mask.attrs = {"long_name": "Binary land mask", "units": "1"}
 print("Land-sea mask ready.", flush=True)
 
 # --- 3. DIRECT DATA PROCESSING ---
@@ -1177,7 +1196,7 @@ if run_family == "00_12":
     create_interactive_member_chart(
         interactive_absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
     )
-    create_history_comparison(gust_max, land_mask)
+    create_history_comparison(gust_max, land_mask, lsm_fraction)
 
 forecast_time = gust_max["time"].dt.strftime("%d/%m/%y %HZ").item()
 
