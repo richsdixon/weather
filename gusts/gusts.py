@@ -290,7 +290,7 @@ def save_map_image(
     """Render one gust map and return the map axes bounds in image pixels."""
     field = field.transpose("latitude", "longitude")
     with plt.rc_context({"font.family": font_name, "font.size": 11}):
-        fig = plt.figure(figsize=(7.5, 6), dpi=dpi)
+        fig = plt.figure(figsize=(8, 6.8), dpi=dpi)
         ax = fig.add_axes([0.04, 0.13, 0.92, 0.80])
         ax.pcolormesh(
             field.longitude.values,
