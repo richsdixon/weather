@@ -79,6 +79,9 @@ HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
 HISTORY_TEMPLATE = Path("SSI_vs_History.html")
 HISTORY_THRESHOLD = 25.0  # m/s
 HISTORICAL_GUST_LSM_ALPHA = 0.075
+POPULATION_FILE = Path("population/population_2025_025.nc")
+POPULATION_YEAR = 2025
+POPULATION_INDEX_TARGET = 1000.0
 HISTORY_AREAS = ["All", "Ireland", "UK", "France", "Belgium", "Netherlands", "Sweden", "Denmark", "Germany"]
 
 # Probe only the final forecast step for each cycle. Client.latest uses HEAD
@@ -227,6 +230,7 @@ def publish_output():
     if run_family == "00_12":
         script_dir = Path(__file__).resolve().parent
         publish_paths.extend([
+            (script_dir / POPULATION_FILE).relative_to(repo_root),
             (script_dir / INTERACTIVE_HTML).relative_to(repo_root),
             (script_dir / INTERACTIVE_MAP).relative_to(repo_root),
             (script_dir / MEMBER_PLOT_DIR).relative_to(repo_root),
@@ -565,10 +569,13 @@ def _history_record_hash(central_time, latitudes, longitudes, footprint):
         digest.update(array.tobytes())
     return digest.digest()
 
-def _score_history_field(field, masks, latitudes):
-    weights = np.cos(np.deg2rad(latitudes))[:, None]
+def _score_population_weighted_field(field, masks, population):
+    """Sum population-weighted gust-excess cubed over each region."""
+    population = np.asarray(population, dtype=np.float64)
+    if population.shape != field.shape:
+        raise ValueError("Population grid and gust field have different shapes.")
     excess = np.maximum(field - HISTORY_THRESHOLD, 0.0) ** 3
-    weighted = excess * weights
+    weighted = excess * population
     return {
         area: float(np.nansum(weighted[mask], dtype=np.float64))
         for area, mask in masks.items()
@@ -650,7 +657,7 @@ def _history_region_masks(longitudes, latitudes, land):
         )
     return masks, country_geometries["United Kingdom"]
 
-def create_history_comparison(gust_max, land_mask, lsm_fraction):
+def create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid):
     """Rebuild the standalone SSI/history HTML and UK rank-comparison map."""
     if not HISTORY_ARCHIVE.is_file():
         raise FileNotFoundError(f"Historical footprint archive not found: {HISTORY_ARCHIVE}")
@@ -661,13 +668,23 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
     land = np.asarray(
         land_mask.transpose("latitude", "longitude").values, dtype=bool
     )
+    grid_reference = gust_max.isel(number=0, drop=True)
     _, aligned_lsm_fraction = xr.align(
-        gust_max.isel(number=0, drop=True), lsm_fraction, join="exact"
+        grid_reference, lsm_fraction, join="exact"
+    )
+    _, aligned_population = xr.align(
+        grid_reference, population_grid, join="exact"
     )
     lsm_values = np.asarray(
         aligned_lsm_fraction.transpose("latitude", "longitude").values,
         dtype=np.float32,
     )
+    population_values = np.asarray(
+        aligned_population.transpose("latitude", "longitude").values,
+        dtype=np.float64,
+    )
+    if not np.isfinite(population_values).all() or np.any(population_values < 0):
+        raise ValueError("Population grid contains invalid or negative values.")
     historical_adjustment = 1.0 - HISTORICAL_GUST_LSM_ALPHA * lsm_values
     if land.shape != (len(footprint_latitudes), len(footprint_longitudes)):
         raise ValueError("Land mask and forecast grid have different shapes.")
@@ -682,6 +699,9 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
     score_latitudes = footprint_latitudes[score_lat_index]
     score_longitudes = footprint_longitudes[score_lon_index]
     score_land = land[np.ix_(score_lat_index, score_lon_index)]
+    population_score = population_values[
+        np.ix_(score_lat_index, score_lon_index)
+    ]
     masks, uk_geometry = _history_region_masks(
         score_longitudes, score_latitudes, score_land
     )
@@ -748,7 +768,9 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
                 )
                 field_wide *= historical_adjustment
                 field_score = field_wide[np.ix_(score_lat_index, score_lon_index)]
-                scores = _score_history_field(field_score, masks, score_latitudes)
+                scores = _score_population_weighted_field(
+                    field_score, masks, population_score
+                )
                 for area in HISTORY_AREAS:
                     historical_scores[area].append(scores[area])
                 date_text = date_value.strftime("%Y-%m-%d")
@@ -775,12 +797,27 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
     forecast_scores = {area: [] for area in HISTORY_AREAS}
     member_numbers = np.asarray(forecast.number.values, dtype=int)
     for member_index in range(len(member_numbers)):
-        scores = _score_history_field(
-            forecast_score_values[member_index], masks, score_latitudes
+        scores = _score_population_weighted_field(
+            forecast_score_values[member_index], masks, population_score
         )
         for area in HISTORY_AREAS:
             forecast_scores[area].append(scores[area])
 
+    historical_eur_max = max(historical_scores["All"])
+    if not np.isfinite(historical_eur_max) or historical_eur_max <= 0:
+        raise ValueError("Cannot normalize population-weighted scores: no positive EUR history index.")
+    population_score_factor = POPULATION_INDEX_TARGET / historical_eur_max
+    for area in HISTORY_AREAS:
+        historical_scores[area] = [
+            score * population_score_factor for score in historical_scores[area]
+        ]
+        forecast_scores[area] = [
+            score * population_score_factor for score in forecast_scores[area]
+        ]
+    top_uk = [
+        (score * population_score_factor, date, track_id, field)
+        for score, date, track_id, field in top_uk
+    ]
     top_history_by_area = _history_keep_indices(historical_scores, historical_dates)
     history_map_indexes = set().union(*top_history_by_area.values())
     script_dir = Path(__file__).resolve().parent
@@ -864,15 +901,17 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
     style_marker.write_text(HISTORY_IMAGE_STYLE + "\n", encoding="utf-8")
 
     method = (
-        "SSI-style score: maximum 10 m gusts in m/s; "
-        "sum(cos(latitude) × max(wind − 25 m/s, 0)^3) over land grid points. "
-        "Each forecast field is the maximum over 168 hours; each historical "
-        "Hodges footprint is a 72-hour event maximum. Exact duplicate grids "
-        f"with the same central time were collapsed ({removed} copies removed). "
-        "Same-date track IDs remain separate. Historical full-domain footprints "
-        "can overlap and their 72-hour windows can overlap. Historical fields "
-        f"are adjusted by fg10 × (1 − {HISTORICAL_GUST_LSM_ALPHA} × lsm) "
-        "before SSI scoring and map rendering; forecast fields are unchanged."
+        "Population-weighted SSI: sum(population per 0.25° cell × "
+        "max(gust − 25 m/s, 0)^3) over land cells. Historical gusts are first "
+        f"adjusted by fg10 × (1 − {HISTORICAL_GUST_LSM_ALPHA} × lsm); forecast "
+        f"gusts are unchanged. Fixed {POPULATION_YEAR} GHS-WUP-POP R2025A "
+        "population counts are used. One common factor "
+        f"({population_score_factor:.8g}) scales the strongest historical EUR "
+        f"event to {POPULATION_INDEX_TARGET:g}. Forecast members use the "
+        "maximum over 168 hours; historical Hodges footprints are 72-hour "
+        "event maxima. Exact duplicate grids with the same central time were "
+        f"collapsed ({removed} copies removed). Same-date track IDs remain "
+        "separate; full-domain footprints and 72-hour windows may overlap."
     )
     data = {
         "history": historical_scores,
@@ -887,6 +926,9 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
         "trackIds": historical_ids,
         "historyImages": historical_image_names,
         "historyImageStyle": HISTORY_IMAGE_STYLE,
+        "populationYear": POPULATION_YEAR,
+        "populationScoreFactor": population_score_factor,
+        "populationIndexTarget": POPULATION_INDEX_TARGET,
     }
     template = (script_dir / HISTORY_TEMPLATE).read_text(encoding="utf-8")
     marker = "const D="
@@ -914,9 +956,9 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
         xx, yy = np.meshgrid(score_longitudes, score_latitudes)
         for ax, values, title, subtitle in [
             (axes[0], history_values, f"Historical event · {hist_date}",
-             f"UK historical SSI rank 50 / {len(seen):,} · track {hist_id} · SSI {hist_score:,.1f}"),
+             f"UK historical index rank 50 / {len(seen):,} · track {hist_id} · index {hist_score:,.1f}"),
             (axes[1], land_values, f"ECMWF ensemble · member {best_member}",
-             f"Highest forecast SSI for UK · SSI {best_score:,.1f} · {run_label} {target_date} · 168 h"),
+             f"Highest forecast index for UK · index {best_score:,.1f} · {run_label} {target_date} · 168 h"),
         ]:
             mesh = ax.pcolormesh(xx, yy, values, shading="auto", cmap="viridis", vmin=0, vmax=colour_max)
             ax.contour(xx, yy, values, levels=[HISTORY_THRESHOLD], colors="white", linewidths=1.1)
@@ -940,7 +982,7 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction):
         cbar.set_label("Maximum 10 m wind gust over land (m/s)")
         fig.text(
             0.5, 0.025,
-            "Land points only, same 0.25° grid and shared colour scale. Historical footprint: max over its 72 h event window; forecast: max over 168 h. White contour = 25 m/s SSI threshold; UK outline in orange. SSI = area-weighted sum of max(wind − 25 m/s, 0)^3 over UK land.",
+            "Land points only, same 0.25° grid and shared gust colour scale. Historical footprint: max over its 72 h event window; forecast: max over 168 h. White contour = 25 m/s threshold; UK outline in orange. Index = population × max(gust − 25 m/s, 0)^3, summed over cells and scaled to a historical EUR maximum of 1000.",
             ha="center", color="#50606d", fontsize=9.5,
         )
         fig.savefig(script_dir / HISTORY_MAP, dpi=180, facecolor="white")
@@ -1193,10 +1235,17 @@ max_bounds, max_cmap, max_norm = make_scale(MAX_GUST_MIN, MAX_GUST_MAX, MAX_GUST
 median_bounds, median_cmap, median_norm = make_scale(MEDIAN_GUST_MIN, MEDIAN_GUST_MAX, MEDIAN_GUST_STEP, MEDIAN_GUST_COLOUR_MAP)
 
 if run_family == "00_12":
+    if not POPULATION_FILE.is_file():
+        raise FileNotFoundError(f"Fixed population grid not found: {POPULATION_FILE}")
+    with xr.open_dataset(POPULATION_FILE) as population_dataset:
+        population_grid = population_dataset["population"].load()
+    if int(population_grid.attrs.get("epoch_year", 0)) != POPULATION_YEAR:
+        raise ValueError("Population file year does not match configured population year.")
+    print(f"Loaded fixed {POPULATION_YEAR} population grid.", flush=True)
     create_interactive_member_chart(
         interactive_absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
     )
-    create_history_comparison(gust_max, land_mask, lsm_fraction)
+    create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid)
 
 forecast_time = gust_max["time"].dt.strftime("%d/%m/%y %HZ").item()
 
