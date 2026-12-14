@@ -73,6 +73,7 @@ INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
 HISTORY_FOOTPRINT_DIR = Path("history_footprints")
+HISTORY_IMAGE_STYLE = "wide-25mps-jet-v2"
 HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
 HISTORY_HTML = Path("SST_vs_History.html")
 HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
@@ -784,9 +785,17 @@ def create_history_comparison(gust_max, land_mask):
     script_dir = Path(__file__).resolve().parent
     history_image_dir = script_dir / HISTORY_FOOTPRINT_DIR
     history_image_dir.mkdir(parents=True, exist_ok=True)
+    style_marker = history_image_dir / ".map-style"
+    image_style_matches = (
+        style_marker.is_file()
+        and style_marker.read_text(encoding="utf-8").strip() == HISTORY_IMAGE_STYLE
+    )
     missing_image_indexes = {
         index for index in history_map_indexes
-        if not (history_image_dir / historical_image_names[index]).is_file()
+        if (
+            not image_style_matches
+            or not (history_image_dir / historical_image_names[index]).is_file()
+        )
     }
     if missing_image_indexes:
         print(
@@ -844,6 +853,7 @@ def create_history_comparison(gust_max, land_mask):
                         )
                     unique_index += 1
         print("Historical hover maps are ready.", flush=True)
+    style_marker.write_text(HISTORY_IMAGE_STYLE + "\n", encoding="utf-8")
 
     method = (
         "SSI-style score: maximum 10 m gusts in m/s; "
