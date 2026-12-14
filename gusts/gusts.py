@@ -43,13 +43,12 @@ CROP_LAT_NORTH = 62.5
 CROP_LAT_SOUTH = 37.5
 CROP_LON_WEST = -12.5
 CROP_LON_EAST = 20.0
-FOOTPRINT_LAT_NORTH = 67.5
+FOOTPRINT_LAT_NORTH = 62.5
 FOOTPRINT_LAT_SOUTH = 37.5
-FOOTPRINT_LON_WEST = -15.0
-FOOTPRINT_LON_EAST = 30.0
-FOOTPRINT_THRESHOLD_MPS = 25.0
-FOOTPRINT_THRESHOLD_MPH = FOOTPRINT_THRESHOLD_MPS / 0.44704
-FOOTPRINT_BOUNDS_MPH = [55, 65, 75, 85, 95, 105, 125]
+FOOTPRINT_LON_WEST = -12.5
+FOOTPRINT_LON_EAST = 20.0
+FOOTPRINT_THRESHOLD_MPH = 50.0
+FOOTPRINT_BOUNDS_MPH = list(range(50, 131, 10))
 GUST_THRESHOLD = 20  # m/s
 
 PLOT_LAT_NORTH = CROP_LAT_NORTH
@@ -73,7 +72,7 @@ INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
 HISTORY_FOOTPRINT_DIR = Path("history_footprints")
-HISTORY_IMAGE_STYLE = "wide-25mps-jet-v2"
+HISTORY_IMAGE_STYLE = "legacy-ensemble-v1"
 HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
 HISTORY_HTML = Path("SST_vs_History.html")
 HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
@@ -291,7 +290,7 @@ def save_map_image(
     """Render one gust map and return the map axes bounds in image pixels."""
     field = field.transpose("latitude", "longitude")
     with plt.rc_context({"font.family": font_name, "font.size": 11}):
-        fig = plt.figure(figsize=(8, 6.8), dpi=dpi)
+        fig = plt.figure(figsize=(7.5, 6), dpi=dpi)
         ax = fig.add_axes([0.04, 0.13, 0.92, 0.80])
         ax.pcolormesh(
             field.longitude.values,
@@ -346,8 +345,8 @@ def save_map_image(
         plt.close(fig)
     return map_box
 
-def create_interactive_member_chart(absolute_max_gust, gust_mph):
-    """Create a clickable 25 m/s+ gust map with local member PNG lookups."""
+def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds):
+    """Create a clickable maximum-gust map with local member PNG lookups."""
     if run_family != "00_12":
         return
 
@@ -361,11 +360,9 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph):
     script_dir = Path(__file__).resolve().parent
     member_plot_dir = script_dir / MEMBER_PLOT_DIR
     member_plot_dir.mkdir(parents=True, exist_ok=True)
-    footprint_cmap = plt.get_cmap("jet", len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
-    footprint_norm = colors.BoundaryNorm(
-        FOOTPRINT_BOUNDS_MPH, footprint_cmap.N, clip=True
-    )
-    footprint_tick_labels = ["55", "65", "75", "85", "95", "105", ">105"]
+    footprint_cmap = max_cmap
+    footprint_norm = max_norm
+    footprint_bounds = max_bounds
     footprint_extent = (
         FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
         FOOTPRINT_LAT_SOUTH, FOOTPRINT_LAT_NORTH,
@@ -373,35 +370,31 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph):
 
     for member_number in member_numbers:
         member_field = gust_mph.sel(number=int(member_number)).where(
-            gust_mph.sel(number=int(member_number)) > FOOTPRINT_THRESHOLD_MPH
+            gust_mph.sel(number=int(member_number)) >= FOOTPRINT_THRESHOLD_MPH
         )
         member_label = f"Perturbed member {member_number}"
         save_map_image(
             member_field,
-            f"{member_label} | Gusts over 25 m/s in next {FORECAST_HOURS} hours",
+            f"{member_label} | Peak gust over {FORECAST_HOURS} hours",
             member_plot_dir / f"member_{member_number:02d}.png",
             footprint_cmap,
             footprint_norm,
-            FOOTPRINT_BOUNDS_MPH,
+            footprint_bounds,
             dpi=150,
             extent=footprint_extent,
-            colorbar_label="Maximum 10 m gust (mph)",
-            tick_labels=footprint_tick_labels,
         )
 
     absolute_max_gust = absolute_max_gust.transpose("latitude", "longitude")
-    base_map = absolute_max_gust.where(absolute_max_gust > FOOTPRINT_THRESHOLD_MPH)
+    base_map = absolute_max_gust.where(absolute_max_gust >= FOOTPRINT_THRESHOLD_MPH)
     map_box = save_map_image(
         base_map,
-        "Absolute maximum gust above 25 m/s across 50 perturbed members",
+        "Absolute maximum gust across 50 perturbed members",
         script_dir / INTERACTIVE_MAP,
         footprint_cmap,
         footprint_norm,
-        FOOTPRINT_BOUNDS_MPH,
+        footprint_bounds,
         dpi=150,
         extent=footprint_extent,
-        colorbar_label="Maximum 10 m gust (mph)",
-        tick_labels=footprint_tick_labels,
     )
 
     values = gust_mph.transpose("number", "latitude", "longitude").values
@@ -411,7 +404,7 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph):
     winner_numbers = member_numbers[winner_index].astype(np.uint8)
     winner_numbers[~has_data] = 255
     winner_numbers[
-        absolute_max_gust.values <= FOOTPRINT_THRESHOLD_MPH
+        absolute_max_gust.values < FOOTPRINT_THRESHOLD_MPH
     ] = 255
     winner_map_b64 = base64.b64encode(winner_numbers.tobytes(order="C")).decode("ascii")
     max_gust_values = np.nan_to_num(
@@ -609,13 +602,13 @@ def _history_keep_indices(scores_by_area, dates):
     return keep_by_area
 
 def save_footprint_image(field_m_s, latitudes, longitudes, title, destination):
-    """Render one sea-inclusive footprint map using the shared gust bands."""
+    """Render one sea-inclusive footprint map using the ensemble map style."""
     footprint_cmap = plt.get_cmap("jet", len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
     footprint_norm = colors.BoundaryNorm(
         FOOTPRINT_BOUNDS_MPH, footprint_cmap.N, clip=True
     )
     footprint_mph = np.where(
-        field_m_s > FOOTPRINT_THRESHOLD_MPS,
+        field_m_s / 0.44704 >= FOOTPRINT_THRESHOLD_MPH,
         field_m_s / 0.44704,
         np.nan,
     )
@@ -629,8 +622,6 @@ def save_footprint_image(field_m_s, latitudes, longitudes, title, destination):
         FOOTPRINT_BOUNDS_MPH, dpi=150,
         extent=(FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
                 FOOTPRINT_LAT_SOUTH, FOOTPRINT_LAT_NORTH),
-        colorbar_label="Maximum 10 m gust (mph)",
-        tick_labels=["55", "65", "75", "85", "95", "105", ">105"],
     )
 
 def _history_region_masks(longitudes, latitudes, land):
@@ -1184,7 +1175,7 @@ median_bounds, median_cmap, median_norm = make_scale(MEDIAN_GUST_MIN, MEDIAN_GUS
 
 if run_family == "00_12":
     create_interactive_member_chart(
-        interactive_absolute_max_gust, gust_mph
+        interactive_absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
     )
     create_history_comparison(gust_max, land_mask)
 
