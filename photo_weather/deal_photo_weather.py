@@ -899,7 +899,7 @@ def main(location: Location) -> None:
                         "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m"
                         "<br>Wave height: %{customdata[1]:.2f} m"
                         "<br>Sea + wave: %{customdata[2]:.2f} m"
-                        "<br>Height Rank: %{customdata[3]}"
+                        "<br>Sea+Wave Rank: %{customdata[3]}"
                         "<br>Wind from: %{customdata[0]}"
                         "<extra></extra>"
                     ),
