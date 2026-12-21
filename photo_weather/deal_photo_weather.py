@@ -559,9 +559,7 @@ def rank_against_daily_maxima(value: float | None, sorted_maxima: list[float]) -
     if value is None or not sorted_maxima:
         return "Unavailable"
     rank = len(sorted_maxima) - bisect_right(sorted_maxima, value) + 1
-    if rank > len(sorted_maxima):
-        return f"#{rank:,} (below all {len(sorted_maxima):,} daily maxima)"
-    return f"#{rank:,} of {len(sorted_maxima):,} daily maxima"
+    return f"{rank}/{len(sorted_maxima)}"
 
 
 def parse_times(times: list[str]) -> list[datetime]:
@@ -901,7 +899,7 @@ def main(location: Location) -> None:
                         "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m"
                         "<br>Wave height: %{customdata[1]:.2f} m"
                         "<br>Sea + wave: %{customdata[2]:.2f} m"
-                        "<br>Height Rank (2022-): %{customdata[3]}"
+                        "<br>Height Rank: %{customdata[3]}"
                         "<br>Wind from: %{customdata[0]}"
                         "<extra></extra>"
                     ),
