@@ -531,6 +531,34 @@ def historical_sea_wave_sum_percentile(
     return values[lower] + fraction * (values[upper] - values[lower]), len(values)
 
 
+def historical_daily_sea_wave_maxima(records: list[dict[str, Any]]) -> list[float]:
+    """Return one maximum sea-level-plus-wave sum per UTC day, in ascending order."""
+    maxima_by_day: dict[str, float] = {}
+    for record in records:
+        sea_level = _historical_float(record.get("sea_level_height_msl"))
+        wave_height = _historical_float(record.get("wave_height"))
+        if sea_level is None or wave_height is None:
+            continue
+        try:
+            timestamp = datetime.fromisoformat(str(record["time"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        day = timestamp.astimezone(timezone.utc).date().isoformat()
+        total = sea_level + wave_height
+        maxima_by_day[day] = max(total, maxima_by_day.get(day, float("-inf")))
+    return sorted(maxima_by_day.values())
+
+
+def rank_against_daily_maxima(value: float | None, sorted_maxima: list[float]) -> str:
+    """Return a competition rank (1 is highest) for a forecast value."""
+    if value is None or not sorted_maxima:
+        return "Unavailable"
+    rank = len(sorted_maxima) - bisect_right(sorted_maxima, value) + 1
+    return f"{rank:,} of {len(sorted_maxima):,} daily maxima"
+
+
 def parse_times(times: list[str]) -> list[datetime]:
     return [datetime.fromisoformat(value) for value in times]
 
@@ -677,12 +705,14 @@ def main(location: Location) -> None:
     sea_wave_sum_history_count = 0
     marine_history_start: str | None = None
     marine_history_end: str | None = None
+    historical_daily_maxima: list[float] = []
     if location.include_marine:
         try:
             marine_history = update_marine_history(location)
             sea_wave_sum_p98, sea_wave_sum_history_count = historical_sea_wave_sum_percentile(
                 marine_history, 0.98
             )
+            historical_daily_maxima = historical_daily_sea_wave_maxima(marine_history)
             if marine_history:
                 marine_history_start = marine_history[0]["time"][:10]
                 marine_history_end = marine_history[-1]["time"][:10]
@@ -840,7 +870,12 @@ def main(location: Location) -> None:
             run_wave_heights = wave_height_values[run_start:run_end + 1]
             run_directions = marine_wind_directions[run_start:run_end + 1]
             run_customdata = [
-                [compass_point_16(direction), wave, total]
+                [
+                    compass_point_16(direction),
+                    wave,
+                    total,
+                    rank_against_daily_maxima(total, historical_daily_maxima),
+                ]
                 for direction, wave, total in zip(run_directions, run_wave_heights, run_total_levels)
             ]
             fig.add_trace(
@@ -859,6 +894,7 @@ def main(location: Location) -> None:
                         "%{x|%a %-d %b %H%M}<br>Sea level: %{y:.2f} m"
                         "<br>Wave height: %{customdata[1]:.2f} m"
                         "<br>Sea + wave: %{customdata[2]:.2f} m"
+                        "<br>Height Rank (2022-): %{customdata[3]}"
                         "<br>Wind from: %{customdata[0]}"
                         "<extra></extra>"
                     ),
@@ -985,6 +1021,7 @@ def main(location: Location) -> None:
             )
         disclaimer += (
             " The sea-level line is thicker when 10 m wind rounds to NE, ENE, E, ESE, or SE."
+            " Hover Height Rank compares the forecast sea + wave sum with one historical daily maximum per day; rank 1 is highest."
         )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
