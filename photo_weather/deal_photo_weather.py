@@ -1037,7 +1037,7 @@ def main(location: Location) -> None:
             )
         disclaimer += (
             " The sea-level line is thicker when 10 m wind rounds to NE, ENE, E, ESE, or SE."
-            " Hover Height Rank compares the forecast sea + wave sum with one historical maximum per Deal local day; rank 1 is highest."
+            f" Hover Sea Rank compares the forecast sea + wave sum with one historical maximum per {location.name} local day; rank 1 is highest."
         )
     location_blurb = "API-selected grid coordinates — " + "; ".join(
         f"{model}: {format_coordinates(*coordinates)}" for model, coordinates in grid_locations.items()
