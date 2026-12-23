@@ -37,6 +37,8 @@ class Location:
     timezone: str
     output_file: Path
     include_marine: bool = False
+    marine_history_file: Path | None = None
+    marine_history_start_date: str | None = None
 
 
 LOCATIONS = {
@@ -44,6 +46,14 @@ LOCATIONS = {
         key="deal", name="Deal, Kent", title="Deal Photographic Weather",
         latitude=51.223, longitude=1.404, timezone="Europe/London",
         output_file=Path("deal_photo_weather.html"), include_marine=True,
+        marine_history_file=Path(__file__).resolve().parent / "marine_history.csv",
+    ),
+    "pevensey_bay": Location(
+        key="pevensey_bay", name="Pevensey Bay", title="Pevensey Bay Photographic Weather",
+        latitude=50.81242, longitude=0.34864, timezone="Europe/London",
+        output_file=Path("pevensey_bay_photo_weather.html"), include_marine=True,
+        marine_history_file=Path(__file__).resolve().parent / "pevensey_bay_marine_history.csv",
+        marine_history_start_date="2025-11-08",
     ),
     "london": Location(
         key="london", name="Central London", title="Central London Photographic Weather",
@@ -443,11 +453,12 @@ def write_marine_history(archive_path: Path, records: dict[str, dict[str, Any]])
 
 def update_marine_history(location: Location) -> list[dict[str, Any]]:
     """Backfill once and then incrementally keep the hourly marine archive current."""
-    archive_path = MARINE_HISTORY_ARCHIVE
+    archive_path = location.marine_history_file or MARINE_HISTORY_ARCHIVE
     records = read_marine_history(archive_path)
     now_utc = datetime.now(timezone.utc)
     yesterday = (now_utc - timedelta(days=1)).date()
-    default_start = datetime.strptime(HISTORICAL_START_DATE, "%Y-%m-%d").date()
+    history_start = location.marine_history_start_date or HISTORICAL_START_DATE
+    default_start = datetime.strptime(history_start, "%Y-%m-%d").date()
     valid_times = sorted(datetime.fromisoformat(timestamp) for timestamp in records)
     ranges: list[tuple[datetime.date, datetime.date]] = []
 

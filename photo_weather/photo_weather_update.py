@@ -24,6 +24,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 STATE_FILE = PROJECT_DIR / ".last_forecast_signature.json"
 CHARTS = (
     "deal_photo_weather.html",
+    "pevensey_bay_photo_weather.html",
     "central_london_photo_weather.html",
     "knutsford_photo_weather.html",
 )
@@ -59,22 +60,24 @@ def current_signature() -> dict[str, object]:
         }
     signature["ensemble_runs"] = runs
 
-    deal = LOCATIONS["deal"]
-    marine_times, wave_heights, sea_levels, marine_lat, marine_lon = fetch_marine_data(deal)
-    if not marine_times:
-        raise RuntimeError("Open-Meteo returned no Deal marine forecast times")
-    signature["deal_marine"] = {
-        "grid": [marine_lat, marine_lon],
-        "data_sha256": digest([marine_times, wave_heights, sea_levels]),
-    }
+    for key, location in LOCATIONS.items():
+        if not location.include_marine:
+            continue
+        marine_times, wave_heights, sea_levels, marine_lat, marine_lon = fetch_marine_data(location)
+        if not marine_times:
+            raise RuntimeError(f"Open-Meteo returned no {location.name} marine forecast times")
+        signature[f"{key}_marine"] = {
+            "grid": [marine_lat, marine_lon],
+            "data_sha256": digest([marine_times, wave_heights, sea_levels]),
+        }
 
-    wind_times, wind_directions, wind_lat, wind_lon = fetch_wind_direction(deal)
-    if not wind_times:
-        raise RuntimeError("Open-Meteo returned no Deal wind-direction forecast times")
-    signature["deal_wind_direction"] = {
-        "grid": [wind_lat, wind_lon],
-        "data_sha256": digest([wind_times, wind_directions]),
-    }
+        wind_times, wind_directions, wind_lat, wind_lon = fetch_wind_direction(location)
+        if not wind_times:
+            raise RuntimeError(f"Open-Meteo returned no {location.name} wind-direction forecast times")
+        signature[f"{key}_wind_direction"] = {
+            "grid": [wind_lat, wind_lon],
+            "data_sha256": digest([wind_times, wind_directions]),
+        }
     return signature
 
 
@@ -120,7 +123,7 @@ def update_charts(signature: dict[str, object]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--force", action="store_true", help="Regenerate all three charts regardless of data changes")
+    parser.add_argument("--force", action="store_true", help="Regenerate all location charts regardless of data changes")
     args = parser.parse_args()
 
     signature = current_signature()
@@ -130,11 +133,11 @@ def main() -> int:
         return 0
 
     if previous is None:
-        print("No previous forecast signature; creating all three charts.", flush=True)
+        print("No previous forecast signature; creating all location charts.", flush=True)
     elif args.force:
         print("Forced chart refresh requested.", flush=True)
     else:
-        print("New forecast data detected; updating all three charts.", flush=True)
+        print("New forecast data detected; updating all location charts.", flush=True)
         old_runs = previous.get("ensemble_runs", {})
         new_runs = signature.get("ensemble_runs", {})
         for name, values in new_runs.items():
