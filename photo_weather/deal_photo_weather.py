@@ -524,24 +524,6 @@ def update_marine_history(location: Location) -> list[dict[str, Any]]:
     return [records[timestamp] for timestamp in sorted(records)]
 
 
-def historical_sea_wave_sum_percentile(
-    records: list[dict[str, Any]], percentile: float
-) -> tuple[float | None, int]:
-    """Return a percentile of the historical sea-level-plus-wave sums."""
-    values = sorted(
-        float(record["sea_level_height_msl"]) + float(record["wave_height"])
-        for record in records
-        if record.get("sea_level_height_msl") is not None and record.get("wave_height") is not None
-    )
-    if not values:
-        return None, 0
-    rank = (len(values) - 1) * percentile
-    lower = int(rank)
-    upper = min(lower + 1, len(values) - 1)
-    fraction = rank - lower
-    return values[lower] + fraction * (values[upper] - values[lower]), len(values)
-
-
 def historical_daily_sea_wave_maxima(
     records: list[dict[str, Any]], local_timezone: str
 ) -> list[float]:
@@ -732,27 +714,17 @@ def main(location: Location) -> None:
                 marine_wind_directions = [None] * len(marine_times)
                 notes.append(f"Wind direction: unavailable; sea + wave line will remain normal width ({exc})")
 
-    sea_wave_sum_p98: float | None = None
-    sea_wave_sum_history_count = 0
-    marine_history_start: str | None = None
-    marine_history_end: str | None = None
     historical_daily_maxima: list[float] = []
     if location.include_marine:
         try:
             marine_history = update_marine_history(location)
-            sea_wave_sum_p98, sea_wave_sum_history_count = historical_sea_wave_sum_percentile(
-                marine_history, 0.98
-            )
             historical_daily_maxima = historical_daily_sea_wave_maxima(
                 marine_history, location.timezone
             )
-            if marine_history:
-                marine_history_start = marine_history[0]["time"][:10]
-                marine_history_end = marine_history[-1]["time"][:10]
-            if sea_wave_sum_p98 is None:
-                notes.append("Historical marine percentiles unavailable: no complete component values returned")
+            if not historical_daily_maxima:
+                notes.append("Historical daily sea + wave maxima unavailable: no complete component values returned")
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as exc:
-            notes.append(f"Historical sea + wave percentile unavailable ({exc})")
+            notes.append(f"Historical daily sea + wave maxima unavailable ({exc})")
 
     if not has_data:
         raise SystemExit("No data could be retrieved. Check your internet connection and model availability.")
@@ -796,12 +768,7 @@ def main(location: Location) -> None:
             if not valid:
                 wave_segment_styles.append(None)
                 continue
-            sum_is_top_2pct = sea_wave_sum_p98 is not None and any(
-                value > sea_wave_sum_p98 for value in total_points
-            )
-            wave_segment_styles.append(
-                "rgba(215,25,28,0.50)" if sum_is_top_2pct else "rgba(128,128,128,0.50)"
-            )
+            wave_segment_styles.append("rgba(128,128,128,0.50)")
 
         run_start = 0
         while run_start < len(wave_segment_styles):
@@ -1043,7 +1010,7 @@ def main(location: Location) -> None:
                 yref="y2",
                 y=threshold,
                 xanchor="right",
-                yanchor="bottom",
+                yanchor="bottom" if exceedances_per_year == 2 else "top",
                 text=f"{exceedances_per_year}/year: {threshold:.2f} m",
                 showarrow=False,
                 font={"family": "Figtree", "size": 10, "color": line_color},
@@ -1063,13 +1030,10 @@ def main(location: Location) -> None:
     )
     if location.include_marine:
         disclaimer += f" The {location.name} marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
-        if sea_wave_sum_p98 is not None:
-            disclaimer += (
-                f" The sea-level line is blue for wind from NE through SE, and black otherwise. "
-                f"The 50%-transparent wave fill is red when the sea-level-plus-wave sum exceeds its historical 98th percentile ({sea_wave_sum_p98:.2f} m), and grey otherwise. "
-                f"The sum threshold uses {sea_wave_sum_history_count:,} historical sea-level-plus-wave sums "
-                f"from {marine_history_start} to {marine_history_end}."
-            )
+        disclaimer += (
+            " The sea-level line is blue for wind from NE through SE, and black otherwise. "
+            "The 50%-transparent wave contribution is shown in grey."
+        )
         if marine_return_levels:
             return_level_text = " and ".join(
                 f"{rate} times/year at {height:.2f} m" for rate, height in marine_return_levels.items()
@@ -1108,7 +1072,7 @@ def main(location: Location) -> None:
         legend_items += (
             '<button class="legend-item" type="button" data-group="Total water level" '
             'aria-pressed="true"><span class="legend-marine-swatch"></span>'
-            '<span>Sea level (blue for NE–SE wind) · sea + wave sum &gt;98th percentile</span></button>'
+            '<span>Sea level (blue for NE–SE wind) · wave contribution</span></button>'
         )
     legend_class = "chart-legend chart-legend-deal" if location.include_marine else "chart-legend"
     html = plot(fig, output_type="div", include_plotlyjs=True, config={"responsive": True, "displaylogo": False})

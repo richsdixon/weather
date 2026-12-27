@@ -229,7 +229,7 @@
     sums.sort((a, b) => a - b);
     const dailyMaxima = [...byDay.values()].sort((a, b) => a - b);
     return {
-      sums, p98: percentile(sums, 0.98), dailyMaxima,
+      sums, dailyMaxima,
       returnLevels: Object.fromEntries([5, 2].map(rate => [rate, percentile(dailyMaxima, 1 - rate / 365.2425)])),
       first: first ? first.slice(0, 10) : null, last: last ? last.slice(0, 10) : null
     };
@@ -259,7 +259,7 @@
     legend.className = hasMarine ? "chart-legend chart-legend-deal" : "chart-legend";
     legend.replaceChildren();
     const items = CONDITIONS.map(item => ({group: item.key, color: item.color, label: item.key}));
-    if (hasMarine) items.push({group: "Total water level", marine: true, label: "Sea level (blue for NE–SE wind) · sea + wave sum >98th percentile"});
+    if (hasMarine) items.push({group: "Total water level", marine: true, label: "Sea level (blue for NE–SE wind) · wave contribution"});
     for (const item of items) {
       const button = document.createElement("button");
       button.className = "legend-item";
@@ -287,12 +287,12 @@
     }
   }
 
-  function addMarineFill(traces, times, sea, wave, total, p98) {
+  function addMarineFill(traces, times, sea, wave, total) {
     const styles = [];
     for (let i = 0; i < times.length - 1; i++) {
       const values = [sea[i], sea[i + 1], wave[i], wave[i + 1], total[i], total[i + 1]];
       if (!values.every(Number.isFinite)) { styles.push(null); continue; }
-      styles.push((total[i] > p98 || total[i + 1] > p98) ? "red" : "gray");
+      styles.push("gray");
     }
     for (let start = 0; start < styles.length;) {
       const style = styles[start];
@@ -300,7 +300,7 @@
       let end = start + 1;
       while (end < styles.length && styles[end] === style) end++;
       const xs = times.slice(start, end + 1), low = sea.slice(start, end + 1), high = total.slice(start, end + 1);
-      traces.push({type: "scatter", x: [...xs, ...xs.slice().reverse()], y: [...high, ...low.slice().reverse()], mode: "lines", line: {width: 0, color: "rgba(0,0,0,0)"}, fill: "toself", fillcolor: style === "red" ? "rgba(215,25,28,.5)" : "rgba(128,128,128,.5)", name: "Wave height contribution", legendgroup: "Total water level", showlegend: false, yaxis: "y2", hoverinfo: "skip"});
+      traces.push({type: "scatter", x: [...xs, ...xs.slice().reverse()], y: [...high, ...low.slice().reverse()], mode: "lines", line: {width: 0, color: "rgba(0,0,0,0)"}, fill: "toself", fillcolor: "rgba(128,128,128,.5)", name: "Wave height contribution", legendgroup: "Total water level", showlegend: false, yaxis: "y2", hoverinfo: "skip"});
       start = end;
     }
   }
@@ -402,7 +402,7 @@
     const returnLevels = marine ? marine.returnLevels : {};
 
     // Filled wave-height contribution is placed before the weather bars.
-    if (marine && Number.isFinite(marine.p98)) addMarineFill(traces, marine.times, marine.sea, marine.waves, marine.totals, marine.p98);
+    if (marine) addMarineFill(traces, marine.times, marine.sea, marine.waves, marine.totals);
 
     const forecastEpochs = times.map(pseudoUtc);
     const barWidth = 45 * 60 * 1000;
@@ -423,7 +423,7 @@
         const level = returnLevels[rate];
         if (!Number.isFinite(level)) continue;
         shapes.push({type: "line", xref: "paper", x0: 0, x1: 1, yref: "y2", y0: level, y1: level, line: {color: returnColors[rate], width: 1.2, dash: "dash"}, layer: "above"});
-        annotations.push({xref: "paper", x: 0.99, yref: "y2", y: level, xanchor: "right", yanchor: "bottom", text: `${rate}/year: ${level.toFixed(2)} m`, showarrow: false, font: {family: "Figtree", size: 10, color: returnColors[rate]}, bgcolor: "rgba(255,255,255,.82)", borderpad: 2});
+        annotations.push({xref: "paper", x: 0.99, yref: "y2", y: level, xanchor: "right", yanchor: rate === 2 ? "bottom" : "top", text: `${rate}/year: ${level.toFixed(2)} m`, showarrow: false, font: {family: "Figtree", size: 10, color: returnColors[rate]}, bgcolor: "rgba(255,255,255,.82)", borderpad: 2});
       }
     }
 
@@ -455,7 +455,7 @@
       ? `Historical sea + wave sums: ${marine.sums.length.toLocaleString()} hourly values from ${marine.first || "unavailable"} to ${marine.last || "unavailable"}; ${marine.dailyMaxima.length.toLocaleString()} local daily maxima for Sea Rank. Dashed lines show daily-maximum levels exceeded about 5/year (${Number.isFinite(returnLevels[5]) ? returnLevels[5].toFixed(2) : "unavailable"} m) and 2/year (${Number.isFinite(returnLevels[2]) ? returnLevels[2].toFixed(2) : "unavailable"} m).`
       : "";
     const marineText = marine
-      ? `The ${labelFor(place)} marine plot combines sea_level_height_msl and wave_height. The semi-transparent wave fill turns red above the historical 98th percentile of hourly sea + wave sums (${Number.isFinite(marine.p98) ? marine.p98.toFixed(2) : "unavailable"} m). Hover Sea Rank compares each forecast sum with historical daily maxima; rank 1 is highest.`
+      ? `The ${labelFor(place)} marine plot combines sea_level_height_msl and wave_height; the semi-transparent wave contribution is grey. Hover Sea Rank compares each forecast sum with historical daily maxima; rank 1 is highest.`
       : marineNote;
     notes.textContent = [coordinates.join(" "), `Atmospheric probabilities use ECMWF IFS 0.25° ensemble members. Wind >${LIMITS.windMph} mph; Mist/Fog visibility <1 km; Frost temperature <0°C; snowfall >${LIMITS.snowCm} cm; heavy rain >${LIMITS.rainMm} mm/h. Golden Hour uses low cloud <${LIMITS.lowCloud}% and mid/high cloud ${LIMITS.midHighMin}–${LIMITS.midHighMax}% in two-hour windows around sunrise and sunset.`, historyText, marineText].filter(Boolean).join(" ");
   }
