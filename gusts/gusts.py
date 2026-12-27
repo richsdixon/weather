@@ -218,7 +218,7 @@ def make_footprint_scale():
     norm = colors.BoundaryNorm(FOOTPRINT_BOUNDS_MPH, cmap.N, clip=True)
     return cmap, norm
 
-def cleanup_temporary_files()
+def cleanup_temporary_files():
     """Remove partial downloaded steps and existing grib files."""
     for pattern in ("step_*.tmp",):
         for p in Path(".").glob(pattern):
@@ -927,6 +927,7 @@ def create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid
         "forecast": forecast_scores,
         "dates": historical_dates,
         "members": member_numbers.tolist(),
+        "memberPeaks": member_peak_details,
         "run": f"{run_label} {target_date[:4]}-{target_date[4:6]}-{target_date[6:8]}",
         "threshold": HISTORY_THRESHOLD,
         "events": len(seen),
@@ -1114,6 +1115,7 @@ print("Land-sea mask ready.", flush=True)
 # --- 3. DIRECT DATA PROCESSING ---
 print("Processing GRIB dataset with xarray...", flush=True)
 period_maxes = []
+member_peak_details = {}
 for forecast_file in PERTURBED_FILES:
   for dataset in cfgrib.open_datasets(
       forecast_file, backend_kwargs={"indexpath": ""}
@@ -1129,8 +1131,22 @@ for forecast_file in PERTURBED_FILES:
           )
           for variable in gust_variables:
               gust_period = cropped[variable]
+              # Retain each member's regional peak and the interval end time.
+              loaded = gust_period.load()
+              for member in loaded.number.values:
+                  field = loaded.sel(number=member)
+                  spatial = field.max(dim=("latitude", "longitude"))
+                  flat = np.asarray(spatial.values).reshape(-1)
+                  peak_index = int(np.nanargmax(flat))
+                  peak_mph = float(flat[peak_index] / 0.44704)
+                  valid_times = np.asarray(field.valid_time.values).reshape(-1)
+                  stamp = np.datetime_as_string(valid_times[peak_index], unit="s")
+                  stamp_text = datetime.fromisoformat(stamp).strftime("%a %d %b %HZ")
+                  previous = member_peak_details.get(str(int(member)))
+                  if previous is None or peak_mph > previous["mph"]:
+                      member_peak_details[str(int(member))] = {"mph": peak_mph, "time": stamp_text}
               if "step" in gust_period.dims:
-                  gust_period = gust_period.max(dim="step", keep_attrs=True)
+                  gust_period = loaded.max(dim="step", keep_attrs=True)
               period_maxes.append(gust_period.load().rename("fg10"))
       dataset.close()
 if not period_maxes:
