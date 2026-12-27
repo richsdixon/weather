@@ -48,7 +48,11 @@ FOOTPRINT_LAT_SOUTH = 37.5
 FOOTPRINT_LON_WEST = -12.5
 FOOTPRINT_LON_EAST = 20.0
 FOOTPRINT_THRESHOLD_MPH = 50.0
-FOOTPRINT_BOUNDS_MPH = list(range(50, 131, 10))
+FOOTPRINT_BOUNDS_MPH = list(range(50, 106, 5))
+FOOTPRINT_COLOUR_ANCHORS = [
+    "#d7eef5", "#97cfe6", "#64b2d8", "#539d5b", "#92c23e",
+    "#e9da2b", "#ee9525", "#e15524", "#b71e27", "#701247",
+]
 GUST_THRESHOLD = 20  # m/s
 
 PLOT_LAT_NORTH = CROP_LAT_NORTH
@@ -72,7 +76,7 @@ INTERACTIVE_HTML = Path("gust_max_member.html")
 INTERACTIVE_MAP = Path("gust_max_member_map.png")
 MEMBER_PLOT_DIR = Path("gust_member_plots")
 HISTORY_FOOTPRINT_DIR = Path("history_footprints")
-HISTORY_IMAGE_STYLE = "legacy-ensemble-v1-lsm-alpha-0.075"
+HISTORY_IMAGE_STYLE = "custom-rainbow-50-105-5mph-v1-lsm-alpha-0.075"
 HISTORY_ARCHIVE = Path("history/hist_footprints.nc")
 HISTORY_HTML = Path("SSI_vs_History.html")
 HISTORY_MAP = Path("SSI_vs_History_UK_rank50_vs_forecast_rank1.png")
@@ -204,7 +208,17 @@ def make_scale(low, high, step, colour_map):
     norm = colors.BoundaryNorm(bounds, ncolors=cmap.N, clip=True)
     return bounds, cmap, norm
 
-def cleanup_temporary_files():
+def make_footprint_scale():
+    """Build the shared custom-rainbow scale for historical and forecast maps."""
+    continuous = colors.LinearSegmentedColormap.from_list(
+        "gust_prob", FOOTPRINT_COLOUR_ANCHORS, N=256
+    )
+    cmap = continuous.resampled(len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
+    cmap.set_bad((0, 0, 0, 0))
+    norm = colors.BoundaryNorm(FOOTPRINT_BOUNDS_MPH, cmap.N, clip=True)
+    return cmap, norm
+
+def cleanup_temporary_files()
     """Remove partial downloaded steps and existing grib files."""
     for pattern in ("step_*.tmp",):
         for p in Path(".").glob(pattern):
@@ -350,7 +364,7 @@ def save_map_image(
         plt.close(fig)
     return map_box
 
-def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds):
+def create_interactive_member_chart(absolute_max_gust, gust_mph):
     """Create a clickable maximum-gust map with local member PNG lookups."""
     if run_family != "00_12":
         return
@@ -365,9 +379,8 @@ def create_interactive_member_chart(absolute_max_gust, gust_mph, max_cmap, max_n
     script_dir = Path(__file__).resolve().parent
     member_plot_dir = script_dir / MEMBER_PLOT_DIR
     member_plot_dir.mkdir(parents=True, exist_ok=True)
-    footprint_cmap = max_cmap
-    footprint_norm = max_norm
-    footprint_bounds = max_bounds
+    footprint_cmap, footprint_norm = make_footprint_scale()
+    footprint_bounds = FOOTPRINT_BOUNDS_MPH
     footprint_extent = (
         FOOTPRINT_LON_WEST, FOOTPRINT_LON_EAST,
         FOOTPRINT_LAT_SOUTH, FOOTPRINT_LAT_NORTH,
@@ -611,10 +624,7 @@ def _history_keep_indices(scores_by_area, dates):
 
 def save_footprint_image(field_m_s, latitudes, longitudes, title, destination):
     """Render one sea-inclusive footprint map using the ensemble map style."""
-    footprint_cmap = plt.get_cmap("jet", len(FOOTPRINT_BOUNDS_MPH) - 1).copy()
-    footprint_norm = colors.BoundaryNorm(
-        FOOTPRINT_BOUNDS_MPH, footprint_cmap.N, clip=True
-    )
+    footprint_cmap, footprint_norm = make_footprint_scale()
     footprint_mph = np.where(
         field_m_s / 0.44704 >= FOOTPRINT_THRESHOLD_MPH,
         field_m_s / 0.44704,
@@ -1241,7 +1251,7 @@ if run_family == "00_12":
         raise ValueError("Population file year does not match configured population year.")
     print(f"Loaded fixed {POPULATION_YEAR} population grid.", flush=True)
     create_interactive_member_chart(
-        interactive_absolute_max_gust, gust_mph, max_cmap, max_norm, max_bounds
+        interactive_absolute_max_gust, gust_mph
     )
     create_history_comparison(gust_max, land_mask, lsm_fraction, population_grid)
 
