@@ -565,6 +565,23 @@ def historical_daily_sea_wave_maxima(
     return sorted(maxima_by_day.values())
 
 
+def historical_daily_exceedance_levels(
+    sorted_maxima: list[float], annual_exceedance_rates: tuple[int, ...] = (5, 2)
+) -> dict[int, float]:
+    """Estimate daily-maximum levels exceeded about N times in a 365.2425-day year."""
+    if not sorted_maxima:
+        return {}
+    levels: dict[int, float] = {}
+    for rate in annual_exceedance_rates:
+        probability = max(0.0, min(1.0, 1.0 - rate / 365.2425))
+        position = (len(sorted_maxima) - 1) * probability
+        lower = int(position)
+        upper = min(lower + 1, len(sorted_maxima) - 1)
+        fraction = position - lower
+        levels[rate] = sorted_maxima[lower] + fraction * (sorted_maxima[upper] - sorted_maxima[lower])
+    return levels
+
+
 def rank_against_daily_maxima(value: float | None, sorted_maxima: list[float]) -> str:
     """Return a competition rank (1 is highest) for a forecast value."""
     if value is None or not sorted_maxima:
@@ -984,13 +1001,16 @@ def main(location: Location) -> None:
         plot_bgcolor="rgba(0,0,0,0)",
     )
     if location.include_marine:
+        marine_return_levels = historical_daily_exceedance_levels(historical_daily_maxima)
         marine_axis_values = [
             value
             for value in [*sea_level_values, *total_water_level_values]
             if value is not None and math.isfinite(value)
         ]
         marine_axis_min = min(0.0, math.floor(min(marine_axis_values)) - 0.2) if marine_axis_values else 0.0
-        marine_axis_max = max(4.2, max(marine_axis_values) + 0.2) if marine_axis_values else 4.2
+        axis_candidates = [4.2, *(value + 0.2 for value in marine_axis_values)]
+        axis_candidates.extend(value + 0.2 for value in marine_return_levels.values())
+        marine_axis_max = max(axis_candidates)
         fig.update_layout(
             yaxis2={
                 "title": "Sea Height + Waves (m)",
@@ -1003,7 +1023,9 @@ def main(location: Location) -> None:
                 "zeroline": False,
             }
         )
-        for threshold in (3.5, 4.0):
+        return_level_colors = {5: "#D97706", 2: "#C62828"}
+        for exceedances_per_year, threshold in marine_return_levels.items():
+            line_color = return_level_colors.get(exceedances_per_year, "#C62828")
             fig.add_shape(
                 type="line",
                 xref="paper",
@@ -1012,8 +1034,21 @@ def main(location: Location) -> None:
                 yref="y2",
                 y0=threshold,
                 y1=threshold,
-                line={"color": "#d7191c", "width": 1, "dash": "dash"},
+                line={"color": line_color, "width": 1.2, "dash": "dash"},
                 layer="above",
+            )
+            fig.add_annotation(
+                xref="paper",
+                x=0.99,
+                yref="y2",
+                y=threshold,
+                xanchor="right",
+                yanchor="bottom",
+                text=f"{exceedances_per_year}/year: {threshold:.2f} m",
+                showarrow=False,
+                font={"family": "Figtree", "size": 10, "color": line_color},
+                bgcolor="rgba(255,255,255,0.82)",
+                borderpad=2,
             )
 
     disclaimer = (
@@ -1027,13 +1062,20 @@ def main(location: Location) -> None:
         "When bars overlap, higher values are drawn behind lower values."
     )
     if location.include_marine:
-        disclaimer += " The Deal marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
+        disclaimer += f" The {location.name} marine output combines sea_level_height_msl and wave_height (m) from Open-Meteo."
         if sea_wave_sum_p98 is not None:
             disclaimer += (
                 f" The sea-level line is blue for wind from NE through SE, and black otherwise. "
                 f"The 50%-transparent wave fill is red when the sea-level-plus-wave sum exceeds its historical 98th percentile ({sea_wave_sum_p98:.2f} m), and grey otherwise. "
                 f"The sum threshold uses {sea_wave_sum_history_count:,} historical sea-level-plus-wave sums "
                 f"from {marine_history_start} to {marine_history_end}."
+            )
+        if marine_return_levels:
+            return_level_text = " and ".join(
+                f"{rate} times/year at {height:.2f} m" for rate, height in marine_return_levels.items()
+            )
+            disclaimer += (
+                f" Dashed sea + wave guide lines show historical daily-maximum levels: {return_level_text}."
             )
         disclaimer += (
             " The sea-level line is thicker when 10 m wind rounds to NE, ENE, E, ESE, or SE."
