@@ -22,7 +22,7 @@ function showFootprint(point){
   title=`Historical event · ${point.date}`;
   caption=`Track ${point.trackId} · historical index ${formatIndex(point.value)} · 72-hour footprint`;
  }else{
-  imagePath=`gust_member_plots/member_${String(point.member).padStart(2,'0')}.png`;
+  imagePath=`gust_member_plots/member_${String(point.member).padStart(2,'0')}.png?run=${encodeURIComponent(D.run)}&style=${encodeURIComponent(D.historyImageStyle)}`;
   title=`Top forecast impact index member · ${D.run}`;
   caption=`Perturbed member ${point.member} · forecast index ${formatIndex(point.value)} · 168-hour maximum`;
  }
