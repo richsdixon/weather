@@ -411,7 +411,7 @@
         .filter(item => item.value !== null && item.value !== undefined && Number.isFinite(item.value))
         .sort((a, b) => b.value - a.value);
       for (const {condition, value} of bars) {
-        traces.push({type: "bar", x: [times[index]], y: [value], width: [barWidth], name: condition.key, legendgroup: condition.key, showlegend: false, marker: {color: condition.color, opacity: 0.78, line: {width: 0}}, hovertemplate: "%{x|%a %-d %b %H%M}<br>%{y:.0f}%<extra>${condition.key}</extra>"});
+        traces.push({type: "bar", x: [times[index]], y: [value], width: [barWidth], name: condition.key, legendgroup: condition.key, showlegend: false, marker: {color: condition.color, opacity: 0.78, line: {width: 0}}, hovertemplate: `%{x|%a %-d %b %H%M}<br>%{y:.0f}%<extra>${condition.key}</extra>`});
       }
     }
     if (marine) addMarineLines(traces, marine.times, marine.sea, marine.waves, marine.totals, marine.directions, marine.dailyMaxima);
