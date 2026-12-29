@@ -35,6 +35,9 @@
     #run-title { font-size: 1rem; }
     #forecast-model { margin-left: auto; padding: 6px 9px; border: 1px solid #777;
       border-radius: 4px; background: white; font: inherit; }
+    #chart-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 16px; margin: 8px 0 0; }
+    #chart-toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    #chart-toggles input { width: auto; padding: 0; border: 0; accent-color: #176b91; }
     [hidden] { display: none !important; }
     #chart { width: 100%; min-height: 800px; }
     .note { margin-top: 8px; color: #555; font-size: .88rem; }
@@ -73,6 +76,14 @@
       <option value="ncep_gefs05">GFS Ensemble 0.5°</option>
     </select>
   </div>
+  <div id="chart-toggles" hidden aria-label="Charts to display">
+    <strong>Show charts:</strong>
+    <label><input type="checkbox" data-panel="temperature_2m" checked> T2m</label>
+    <label><input type="checkbox" data-panel="temperature_850hPa" checked> T850</label>
+    <label><input type="checkbox" data-panel="thickness_dam" checked> Thickness</label>
+    <label><input type="checkbox" data-panel="snow_depth" checked> Snow depth</label>
+    <label><input type="checkbox" data-panel="wind_direction" checked> Wind direction</label>
+  </div>
   <div id="chart" aria-label="Ensemble forecast chart"></div>
   <p class="note">Forecast data are requested only after you select a location and load its chart. Wind sectors use meteorological direction: East 45–135°, North 315–45°, South 135–225°, and West 225–315°; calm is below 4 mph. Snow depth is shown in centimetres of lying snow.</p>
 </main>
@@ -105,6 +116,8 @@
   const modelSelect = document.getElementById("forecast-model");
   const runToolbar = document.getElementById("run-toolbar");
   const runTitle = document.getElementById("run-title");
+  const chartToggles = document.getElementById("chart-toggles");
+  let loadedChartData = null;
 
   function locationLabel(place) {
     return [place.name, place.admin1, place.country].filter((part, index, parts) => part && parts.indexOf(part) === index).join(", ");
@@ -245,6 +258,16 @@
     return new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "2-digit", month: "short", hour: "2-digit", hourCycle: "h23", timeZone: "UTC"}).format(date).replace(",", "") + "Z";
   }
   function drawChart(hourly, place, initTime, modelId) {
+    const activePanels = PANELS.filter(panel => {
+      const input = chartToggles.querySelector(`[data-panel="${panel.variable}"]`);
+      return input?.checked;
+    });
+    chartToggles.hidden = false;
+    if (!activePanels.length) {
+      Plotly.purge("chart");
+      status.textContent = "No charts selected.";
+      return;
+    }
     const times = hourly.time;
     if (!Array.isArray(times) || !times.length) throw new Error("The ensemble response contained no forecast times.");
     const start = Date.parse(initTime);
@@ -274,8 +297,10 @@
     }
 
     const panelGap = 0.015;
-    const panelHeight = (0.96 - panelGap * (PANELS.length - 1)) / PANELS.length;
-    PANELS.forEach((panel, panelIndex) => {
+    const panelTopLimit = 0.98;
+    const panelBottomLimit = 0.02;
+    const panelHeight = (panelTopLimit - panelBottomLimit - panelGap * (activePanels.length - 1)) / activePanels.length;
+    activePanels.forEach((panel, panelIndex) => {
       const columns = panel.variable === "thickness_dam" ? thickness
         : panel.variable === "snow_depth" ? snowDepthColumns(hourly)
         : panel.variable === "wind_direction" ? null : dataColumns(hourly, panel.variable);
@@ -284,7 +309,7 @@
       const labels = panel.labels || binLabels(panel.cuts);
       const hasData = indexes.some(i => allBins[i] !== null);
       if (!hasData) {
-        const panelTop = 0.98 - panelIndex * (panelHeight + panelGap);
+        const panelTop = panelTopLimit - panelIndex * (panelHeight + panelGap);
         const yCenter = panelTop - panelHeight / 2;
         annotations.push({x: 0.5, y: yCenter, xref: "paper", yref: "paper", xanchor: "center", yanchor: "middle",
           text: `${panel.title} is not available from the ${MODELS[modelId].label} ensemble API`,
@@ -300,26 +325,26 @@
           hovertemplate: `${labels[bin]}  %{y:.0f}%<extra></extra>`, xaxis: panelIndex ? `x${panelIndex + 1}` : "x",
           yaxis: panelIndex ? `y${panelIndex + 1}` : "y", connectgaps: false});
       }
-      const yDomainTop = 0.98 - panelIndex * (panelHeight + panelGap);
+      const yDomainTop = panelTopLimit - panelIndex * (panelHeight + panelGap);
       annotations.push({x: 0.995, y: yDomainTop - 0.005, xref: "paper", yref: "paper", xanchor: "right", yanchor: "top",
         text: `<b>${panel.title}</b>&nbsp;&nbsp;` + labels.map((label, i) => `<span style="color:${colors[i]}">■</span> ${label}`).join("&nbsp;"),
         showarrow: false, bgcolor: "rgba(255,255,255,.78)", bordercolor: "black", borderwidth: 1, borderpad: 4,
         font: {family: "Figtree, sans-serif", size: 12, color: "#111"}});
     });
     const layout = {
-      height: 1120, margin: {l: 75, r: 24, t: 48, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
+      height: Math.max(680, activePanels.length * 210 + 100), margin: {l: 75, r: 24, t: 48, b: 76}, paper_bgcolor: "white", plot_bgcolor: "white",
       font: {family: "Figtree, sans-serif", size: 12}, hovermode: "x unified",
       hoverlabel: {font: {family: "Figtree, sans-serif", size: 11}, namelength: -1},
-      grid: {rows: PANELS.length, columns: 1, pattern: "independent"}, annotations, shapes,
+      grid: {rows: activePanels.length, columns: 1, pattern: "independent"}, annotations, shapes,
       showlegend: false
     };
-    PANELS.forEach((_, i) => {
+    activePanels.forEach((_, i) => {
       const axis = i ? `yaxis${i + 1}` : "yaxis";
-      const panelTop = 0.98 - i * (panelHeight + panelGap);
+      const panelTop = panelTopLimit - i * (panelHeight + panelGap);
       layout[axis] = {domain: [panelTop - panelHeight, panelTop], range: [0, 100], dtick: 20, title: {text: "Ensemble (%)"}, gridcolor: "#ddd"};
       const xaxis = i ? `xaxis${i + 1}` : "xaxis";
       layout[xaxis] = {anchor: i ? `y${i + 1}` : "y", matches: i ? "x" : undefined,
-        showticklabels: i === PANELS.length - 1, tickmode: "array", tickvals, ticktext,
+        showticklabels: i === activePanels.length - 1, tickmode: "array", tickvals, ticktext,
         tickangle: 0, tickfont: {family: "Figtree, sans-serif", size: 13, weight: "bold"},
         hoverformat: "%a %d %b %HZ", range: [x[0], x[x.length - 1]]};
     });
@@ -331,6 +356,7 @@
     runTitle.textContent = `${locationLabel(place)} — ${MODELS[modelId].label} Forecast Initialised ${formatTime(initTime)}`;
     runToolbar.hidden = false;
     Plotly.newPlot("chart", traces, layout, {responsive: true, displaylogo: false});
+    status.textContent = `Forecast loaded for ${locationLabel(place)} (${MODELS[modelId].label}).`;
   }
 
   async function loadForecast(modelId = modelSelect.value) {
@@ -353,6 +379,7 @@
       if (!metaResponse.ok) throw new Error(`Could not retrieve the ensemble model initialization time (${metaResponse.status}).`);
       const metadata = await metaResponse.json();
       const initTime = new Date(metadata.last_run_initialisation_time * 1000).toISOString();
+      loadedChartData = {hourly: data.hourly, place: selectedLocation, initTime, modelId};
       drawChart(data.hourly, selectedLocation, initTime, modelId);
       modelSelect.value = modelId;
       status.textContent = `Forecast loaded for ${locationLabel(selectedLocation)} (${model.label}).`;
@@ -365,6 +392,9 @@
   }
   loadButton.addEventListener("click", loadForecast);
   modelSelect.addEventListener("change", () => loadForecast(modelSelect.value));
+  chartToggles.addEventListener("change", () => {
+    if (loadedChartData) drawChart(loadedChartData.hourly, loadedChartData.place, loadedChartData.initTime, loadedChartData.modelId);
+  });
 })();
 </script>
 </body>
